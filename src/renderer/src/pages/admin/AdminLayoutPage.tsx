@@ -21,6 +21,8 @@ import {
   SettingOutlined,
   AuditOutlined,
   AppstoreOutlined,
+  ApartmentOutlined,
+  ShopOutlined,
   DatabaseOutlined,
   CrownOutlined,
   GiftOutlined,
@@ -33,9 +35,12 @@ import { hasPermission, PermissionCode } from '@shared/permissions';
 import { invokeIpc } from '../../api/ipc-client';
 import { useAppStore } from '../../stores/app-store';
 import { AuditLogsPage } from './AuditLogsPage';
+import { CategoriesPage } from './CategoriesPage';
 import { EmployeesPage } from './EmployeesPage';
+import { ProductsPage } from './ProductsPage';
 import { RolesPage } from './RolesPage';
 import { SettingsPage } from './SettingsPage';
+import { SuppliersPage } from './SuppliersPage';
 
 const { Header, Sider, Content } = Layout;
 
@@ -49,6 +54,27 @@ interface AdminMenuDef {
 }
 
 const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
+  {
+    key: 'products',
+    label: '商品档案管理',
+    group: '商品与供应链',
+    icon: <AppstoreOutlined />,
+    requiredPerm: 'product.view',
+  },
+  {
+    key: 'categories',
+    label: '分类 / 品牌 / 单位',
+    group: '商品与供应链',
+    icon: <ApartmentOutlined />,
+    requiredPerm: 'product.view',
+  },
+  {
+    key: 'suppliers',
+    label: '供应商管理',
+    group: '商品与供应链',
+    icon: <ShopOutlined />,
+    requiredPerm: 'product.view',
+  },
   {
     key: 'employees',
     label: '员工与登录记录',
@@ -78,17 +104,9 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     requiredPerm: 'report.audit_log.view',
   },
   {
-    key: 'products',
-    label: '商品与分类档案',
-    group: '业务中心（按阶段开放）',
-    icon: <AppstoreOutlined />,
-    requiredPerm: 'product.view',
-    stageHint: '第 2 阶段开放：商品 SPU/SKU、一品多码、组合拆零、Excel 导入导出、条码签打印',
-  },
-  {
     key: 'inventory',
     label: '采购与库存盘点',
-    group: '业务中心（按阶段开放）',
+    group: '后续阶段模块',
     icon: <DatabaseOutlined />,
     requiredPerm: 'stock.view',
     stageHint: '第 5 阶段开放：采购入库（移动加权平均成本）、盘点、报损报溢、库存流水与预警',
@@ -96,7 +114,7 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
   {
     key: 'members',
     label: '会员积分与储值',
-    group: '业务中心（按阶段开放）',
+    group: '后续阶段模块',
     icon: <CrownOutlined />,
     requiredPerm: 'member.view',
     stageHint: '第 6 阶段开放：会员等级、积分规则、储值充值（本金/赠送金分账）',
@@ -104,7 +122,7 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
   {
     key: 'promotions',
     label: '促销营销引擎',
-    group: '业务中心（按阶段开放）',
+    group: '后续阶段模块',
     icon: <GiftOutlined />,
     requiredPerm: 'promotion.view',
     stageHint: '第 7 阶段开放：满减、满折、第二件半价、买赠、N元任选等 11 类促销规则',
@@ -112,7 +130,7 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
   {
     key: 'reports',
     label: '营业报表与毛利',
-    group: '业务中心（按阶段开放）',
+    group: '后续阶段模块',
     icon: <BarChartOutlined />,
     requiredPerm: 'report.stock.view',
     stageHint: '第 8 阶段开放：营业仪表盘、商品排行、收银员业绩、毛利报表（需利润查看权限）与 Excel 导出',
@@ -132,9 +150,8 @@ export const AdminLayoutPage: React.FC = () => {
     );
   }, [session]);
 
-  const [activeKey, setActiveKey] = useState<string>(() => visibleMenus[0]?.key ?? 'settings');
+  const [activeKey, setActiveKey] = useState<string>(() => visibleMenus[0]?.key ?? 'products');
 
-  // 当切换登录角色导致原菜单不可见时，自动定位到首个可见菜单
   const currentMenu = useMemo(
     () => visibleMenus.find((m) => m.key === activeKey) ?? visibleMenus[0] ?? null,
     [visibleMenus, activeKey],
@@ -166,6 +183,12 @@ export const AdminLayoutPage: React.FC = () => {
       return <Empty description="您当前角色暂无可访问的后台菜单" />;
     }
     switch (currentMenu.key) {
+      case 'products':
+        return <ProductsPage />;
+      case 'categories':
+        return <CategoriesPage />;
+      case 'suppliers':
+        return <SuppliersPage />;
       case 'employees':
         return <EmployeesPage />;
       case 'roles':
@@ -269,7 +292,7 @@ export const AdminLayoutPage: React.FC = () => {
           </Space>
         </Header>
 
-        <Content style={{ padding: 18, overflowY: 'auto', background: '#f3f4f6' }}>
+        <Content style={{ padding: 14, overflowY: 'auto', background: '#f3f4f6' }}>
           {renderContent()}
         </Content>
       </Layout>

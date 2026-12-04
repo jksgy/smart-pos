@@ -30,6 +30,7 @@ import * as schema from '../db/schema';
 import { clearDemoData } from '../db/seed';
 import { SimulatorHardware } from '../hardware/simulator';
 import { getAppPaths } from '../utils/paths';
+import { productIndexCache } from './product-index-cache';
 
 export class SettingService {
   constructor(private readonly ctx: DbContext = getDbContext()) {}
@@ -238,7 +239,9 @@ export class SettingService {
   /** 一键清除演示数据 */
   clearDemo(_input: ClearDemoDataInput): { removedProducts: number; removedMembers: number } {
     const { session } = sessionManager.requirePermission('system.demo.clear');
-    return clearDemoData(this.ctx, session.employee.id);
+    const res = clearDemoData(this.ctx, session.employee.id);
+    productIndexCache.rebuild(this.ctx);
+    return res;
   }
 
   /** 查询敏感操作审计日志 */

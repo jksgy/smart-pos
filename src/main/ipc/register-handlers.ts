@@ -1,9 +1,28 @@
 /**
- * 注册全部白名单 IPC 处理器
+ * 注册全部白名单 IPC 处理器（含第 1 阶段与第 2 阶段商品/分类/供应商/导入导出接口）
  */
 
-import { app, BrowserWindow } from 'electron';
+import path from 'path';
+import { app, BrowserWindow, dialog } from 'electron';
 import { z } from 'zod';
+import {
+  barcodeLookupSchema,
+  batchChangeCategorySchema,
+  batchChangePriceSchema,
+  batchChangeStatusSchema,
+  commitProductImportSchema,
+  fastSearchProductSchema,
+  generateSampleImportExcelSchema,
+  queryPriceHistorySchema,
+  queryProductsSchema,
+  querySuppliersSchema,
+  saveBrandSchema,
+  saveCategorySchema,
+  saveLabelTemplateSchema,
+  saveProductSchema,
+  saveSupplierSchema,
+  saveUnitSchema,
+} from '@shared/validation/product-schemas';
 import {
   changeOwnPasswordSchema,
   clearDemoDataSchema,
@@ -24,13 +43,16 @@ import {
   updateTerminalSchema,
 } from '@shared/validation/schemas';
 import { AuthService } from '../services/auth-service';
+import { CatalogService } from '../services/catalog-service';
 import { EmployeeService } from '../services/employee-service';
+import { ProductExcelService } from '../services/product-excel-service';
+import { ProductService } from '../services/product-service';
 import { SettingService } from '../services/setting-service';
 import { SetupService } from '../services/setup-service';
 import { registerIpc } from './router';
 
 export function registerAllIpcHandlers(logFilePath: string): void {
-  // 1. 引导与初始化
+  // ==================== 1. 引导与初始化 ====================
   registerIpc('app:bootstrap', null, () => {
     const svc = new SetupService();
     return svc.getBootstrapStatus(app.getVersion(), logFilePath);
@@ -53,7 +75,7 @@ export function registerAllIpcHandlers(logFilePath: string): void {
     return svc.clearDemo(input);
   });
 
-  // 2. 登录、锁屏、授权
+  // ==================== 2. 登录、锁屏、授权 ====================
   registerIpc('auth:login', loginInputSchema, (input) => {
     const svc = new AuthService();
     return svc.login(input);
@@ -84,7 +106,7 @@ export function registerAllIpcHandlers(logFilePath: string): void {
     return svc.supervisorAuthorize(input);
   });
 
-  // 3. 员工与角色权限管理
+  // ==================== 3. 员工与角色权限管理 ====================
   registerIpc(
     'employee:list',
     z.object({ includeDisabled: z.boolean().optional() }),
@@ -129,7 +151,7 @@ export function registerAllIpcHandlers(logFilePath: string): void {
     return svc.deleteRole(input.roleId);
   });
 
-  // 4. 系统设置与硬件
+  // ==================== 4. 系统设置与硬件 ====================
   registerIpc('setting:updateStore', updateStoreSchema, (input) => {
     const svc = new SettingService();
     return svc.updateStore(input);
@@ -168,5 +190,210 @@ export function registerAllIpcHandlers(logFilePath: string): void {
   registerIpc('audit:queryLogs', queryLogsSchema, (input) => {
     const svc = new SettingService();
     return svc.queryOperationLogs(input);
+  });
+
+  // ==================== 5. 分类、品牌、单位、供应商 ====================
+  registerIpc('category:tree', null, () => {
+    return new CatalogService().getCategoryTree();
+  });
+
+  registerIpc('category:save', saveCategorySchema, (input) => {
+    return new CatalogService().saveCategory(input);
+  });
+
+  registerIpc('category:delete', z.object({ id: z.number().int().positive() }), (input) => {
+    return new CatalogService().deleteCategory(input.id);
+  });
+
+  registerIpc('brand:list', null, () => {
+    return new CatalogService().listBrands();
+  });
+
+  registerIpc('brand:save', saveBrandSchema, (input) => {
+    return new CatalogService().saveBrand(input);
+  });
+
+  registerIpc('brand:delete', z.object({ id: z.number().int().positive() }), (input) => {
+    return new CatalogService().deleteBrand(input.id);
+  });
+
+  registerIpc('unit:list', null, () => {
+    return new CatalogService().listUnits();
+  });
+
+  registerIpc('unit:save', saveUnitSchema, (input) => {
+    return new CatalogService().saveUnit(input);
+  });
+
+  registerIpc('unit:delete', z.object({ id: z.number().int().positive() }), (input) => {
+    return new CatalogService().deleteUnit(input.id);
+  });
+
+  registerIpc('supplier:list', querySuppliersSchema, (input) => {
+    return new CatalogService().listSuppliers(input);
+  });
+
+  registerIpc('supplier:save', saveSupplierSchema, (input) => {
+    return new CatalogService().saveSupplier(input);
+  });
+
+  registerIpc('supplier:delete', z.object({ id: z.number().int().positive() }), (input) => {
+    return new CatalogService().deleteSupplier(input.id);
+  });
+
+  // ==================== 6. 商品管理、高速索引、导入导出、价签 ====================
+  registerIpc('product:query', queryProductsSchema, (input) => {
+    return new ProductService().queryProducts(input);
+  });
+
+  registerIpc('product:detail', z.object({ productId: z.number().int().positive() }), (input) => {
+    return new ProductService().getProductDetail(input.productId);
+  });
+
+  registerIpc('product:save', saveProductSchema, (input) => {
+    return new ProductService().saveProduct(input);
+  });
+
+  registerIpc('product:delete', z.object({ productId: z.number().int().positive() }), (input) => {
+    return new ProductService().deleteProduct(input.productId);
+  });
+
+  registerIpc('product:generateBarcode', null, () => {
+    return new ProductService().generateInternalBarcode();
+  });
+
+  registerIpc('product:generateCode', null, () => {
+    return new ProductService().generateProductCode();
+  });
+
+  registerIpc('product:pinyin', z.object({ name: z.string() }), (input) => {
+    return new ProductService().generatePinyin(input.name);
+  });
+
+  registerIpc('product:batchPrice', batchChangePriceSchema, (input) => {
+    return new ProductService().batchChangePrice(input);
+  });
+
+  registerIpc('product:batchCategory', batchChangeCategorySchema, (input) => {
+    return new ProductService().batchChangeCategory(input);
+  });
+
+  registerIpc('product:batchStatus', batchChangeStatusSchema, (input) => {
+    return new ProductService().batchChangeStatus(input);
+  });
+
+  registerIpc('product:priceHistory', queryPriceHistorySchema, (input) => {
+    return new ProductService().queryPriceHistory(input);
+  });
+
+  registerIpc('product:lookupBarcode', barcodeLookupSchema, (input) => {
+    return new ProductService().lookupBarcode(input);
+  });
+
+  registerIpc('product:fastSearch', fastSearchProductSchema, (input) => {
+    return new ProductService().fastSearch(input);
+  });
+
+  registerIpc('product:downloadTemplate', null, async (__, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const defaultPath = path.join(app.getPath('downloads'), '智慧收银_商品导入标准模板.xlsx');
+    const dialogRes = win
+      ? await dialog.showSaveDialog(win, {
+          title: '保存商品导入标准模板',
+          defaultPath,
+          filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+        })
+      : { canceled: false, filePath: defaultPath };
+
+    if (dialogRes.canceled || !dialogRes.filePath) {
+      return { saved: false, filePath: '' };
+    }
+    const excelSvc = new ProductExcelService();
+    await excelSvc.writeTemplateFile(dialogRes.filePath);
+    return { saved: true, filePath: dialogRes.filePath };
+  });
+
+  registerIpc('product:generateSampleExcel', generateSampleImportExcelSchema, async (input, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    let targetPath = input.filePath ?? '';
+    if (!targetPath) {
+      const defaultPath = path.join(
+        app.getPath('downloads'),
+        `智慧收银_测试商品_${input.count}条.xlsx`,
+      );
+      const dialogRes = win
+        ? await dialog.showSaveDialog(win, {
+            title: `生成 ${input.count} 条测试商品 Excel 文件`,
+            defaultPath,
+            filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+          })
+        : { canceled: false, filePath: defaultPath };
+      if (dialogRes.canceled || !dialogRes.filePath) {
+        return { saved: false, filePath: '', count: 0 };
+      }
+      targetPath = dialogRes.filePath;
+    }
+
+    const excelSvc = new ProductExcelService();
+    const count = await excelSvc.writeSampleBulkExcel(targetPath, input.count);
+    return { saved: true, filePath: targetPath, count };
+  });
+
+  registerIpc(
+    'product:previewImport',
+    z.object({ filePath: z.string().trim().optional() }),
+    async (input, event) => {
+      let targetPath = input.filePath ?? '';
+      if (!targetPath) {
+        const win = BrowserWindow.fromWebContents(event.sender);
+        const dialogRes = win
+          ? await dialog.showOpenDialog(win, {
+              title: '选择要导入的商品 Excel 文件',
+              properties: ['openFile'],
+              filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+            })
+          : { canceled: true, filePaths: [] };
+        if (dialogRes.canceled || dialogRes.filePaths.length === 0) {
+          return null;
+        }
+        targetPath = dialogRes.filePaths[0]!;
+      }
+
+      const excelSvc = new ProductExcelService();
+      return excelSvc.previewImportFile(targetPath);
+    },
+  );
+
+  registerIpc('product:commitImport', commitProductImportSchema, (input) => {
+    const excelSvc = new ProductExcelService();
+    return excelSvc.commitImport(input.previewToken);
+  });
+
+  registerIpc('product:exportExcel', queryProductsSchema, async (input, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const defaultPath = path.join(app.getPath('downloads'), `商品档案导出_${stamp}.xlsx`);
+    const dialogRes = win
+      ? await dialog.showSaveDialog(win, {
+          title: '导出商品档案 Excel',
+          defaultPath,
+          filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+        })
+      : { canceled: false, filePath: defaultPath };
+
+    if (dialogRes.canceled || !dialogRes.filePath) {
+      return { saved: false, filePath: '', exportedCount: 0 };
+    }
+    const excelSvc = new ProductExcelService();
+    const exportedCount = await excelSvc.exportProductsToFile(input, dialogRes.filePath);
+    return { saved: true, filePath: dialogRes.filePath, exportedCount };
+  });
+
+  registerIpc('product:getLabelTemplate', null, () => {
+    return new ProductService().getLabelTemplate();
+  });
+
+  registerIpc('product:saveLabelTemplate', saveLabelTemplateSchema, (input) => {
+    return new ProductService().saveLabelTemplate(input);
   });
 }
