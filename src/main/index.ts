@@ -48,6 +48,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1024,
     minHeight: 720,
     title: '智慧收银',
+    backgroundColor: '#0f172a',
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -59,8 +60,21 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  win.on('ready-to-show', () => {
-    win.show();
+  const revealWindow = (): void => {
+    if (!win.isDestroyed() && !win.isVisible()) {
+      win.show();
+      win.focus();
+    }
+  };
+
+  win.once('ready-to-show', revealWindow);
+  win.webContents.once('did-finish-load', revealWindow);
+  // 兜底保护：即使极端情况下首帧事件延迟，1.2 秒内也确保显示窗口
+  setTimeout(revealWindow, 1200);
+
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    logger.error(`[Renderer] 页面加载失败 (${code}): ${desc} | URL: ${url}`);
+    revealWindow();
   });
 
   // 禁止在软件内意外打开外部网页链接
