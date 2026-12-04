@@ -46,7 +46,7 @@ interface PosCartState {
 
   initPosData: () => Promise<void>;
   dismissRestoredBanner: () => void;
-  setActiveShift: (shift: ActiveShiftDTO) => void;
+  setActiveShift: (shift: ActiveShiftDTO | null) => void;
   setSuspendedCount: (cnt: number) => void;
 
   getSnapshot: () => CartSnapshot;

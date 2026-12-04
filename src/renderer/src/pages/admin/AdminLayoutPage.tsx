@@ -30,6 +30,7 @@ import {
   ShoppingCartOutlined,
   LockOutlined,
   LogoutOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
 import { hasPermission, PermissionCode } from '@shared/permissions';
 import { invokeIpc } from '../../api/ipc-client';
@@ -37,6 +38,7 @@ import { useAppStore } from '../../stores/app-store';
 import { AuditLogsPage } from './AuditLogsPage';
 import { CategoriesPage } from './CategoriesPage';
 import { EmployeesPage } from './EmployeesPage';
+import { OrdersAndShiftsPage } from './OrdersAndShiftsPage';
 import { ProductsPage } from './ProductsPage';
 import { RolesPage } from './RolesPage';
 import { SettingsPage } from './SettingsPage';
@@ -54,6 +56,13 @@ interface AdminMenuDef {
 }
 
 const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
+  {
+    key: 'orders_shifts',
+    label: '销售 / 退货 / 班次核对',
+    group: '收银与对账',
+    icon: <SwapOutlined />,
+    requiredPerm: 'report.shift.view',
+  },
   {
     key: 'products',
     label: '商品档案管理',
@@ -183,6 +192,8 @@ export const AdminLayoutPage: React.FC = () => {
       return <Empty description="您当前角色暂无可访问的后台菜单" />;
     }
     switch (currentMenu.key) {
+      case 'orders_shifts':
+        return <OrdersAndShiftsPage />;
       case 'products':
         return <ProductsPage />;
       case 'categories':

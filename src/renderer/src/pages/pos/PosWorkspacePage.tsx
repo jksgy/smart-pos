@@ -49,6 +49,8 @@ import {
   GiftOutlined,
   EditOutlined,
   ExperimentOutlined,
+  RollbackOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
 import { bpToFoldString, fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
 import { hasPermission } from '@shared/permissions';
@@ -69,6 +71,8 @@ import {
 } from './components/LineAndOrderAdjustModals';
 import { MemberBindModal } from './components/MemberBindModal';
 import { QuickPanelModal, UnknownBarcodeModal } from './components/QuickPanelAndTempModal';
+import { RefundModal } from './components/RefundModal';
+import { ShiftAndSettlementModal } from './components/ShiftAndSettlementModal';
 import { ResumeListModal, SuspendInputModal } from './components/SuspendAndResumeModal';
 
 export const PosWorkspacePage: React.FC = () => {
@@ -132,10 +136,15 @@ export const PosWorkspacePage: React.FC = () => {
   const [suspendOpen, setSuspendOpen] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
 
-  // F8 重打小票弹窗
+  // F8 重打小票弹窗 & F7 退货 & F10 交接班/日结弹窗
   const [reprintModalOpen, setReprintModalOpen] = useState(false);
   const [reprintOrderNo, setReprintOrderNo] = useState('');
   const [receiptPreview, setReceiptPreview] = useState<{ title: string; text: string } | null>(null);
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [refundInitOrderNo, setRefundInitOrderNo] = useState<string | undefined>(undefined);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [shiftInitialTab, setShiftInitialTab] = useState<'shift' | 'settlement'>('shift');
+  const [handoverSlip, setHandoverSlip] = useState<{ shiftNo: string; text: string } | null>(null);
 
   // F3 搜索与 F11 查价
   const [searchModalOpen, setSearchModalOpen] = useState(false);
@@ -379,6 +388,9 @@ export const PosWorkspacePage: React.FC = () => {
     resumeOpen ||
     reprintModalOpen ||
     Boolean(receiptPreview) ||
+    refundModalOpen ||
+    shiftModalOpen ||
+    Boolean(handoverSlip) ||
     searchModalOpen ||
     priceQueryOpen ||
     shiftCashOpen ||
@@ -425,6 +437,10 @@ export const PosWorkspacePage: React.FC = () => {
       } else if (keyUpper === hotkeys.orderDiscount.toUpperCase()) {
         e.preventDefault();
         if (lines.length > 0) setOrderAdjOpen(true);
+      } else if (keyUpper === hotkeys.refund.toUpperCase()) {
+        e.preventDefault();
+        setRefundInitOrderNo(undefined);
+        setRefundModalOpen(true);
       } else if (keyUpper === hotkeys.reprint.toUpperCase()) {
         e.preventDefault();
         setReprintOrderNo('');
@@ -432,6 +448,10 @@ export const PosWorkspacePage: React.FC = () => {
       } else if (keyUpper === hotkeys.openDrawer.toUpperCase()) {
         e.preventDefault();
         setDrawerModalOpen(true);
+      } else if (keyUpper === hotkeys.shift.toUpperCase()) {
+        e.preventDefault();
+        setShiftInitialTab('shift');
+        setShiftModalOpen(true);
       } else if (keyUpper === hotkeys.priceQuery.toUpperCase()) {
         e.preventDefault();
         setPriceQueryHit(null);
@@ -1081,6 +1101,30 @@ export const PosWorkspacePage: React.FC = () => {
 
               <button
                 type="button"
+                className="pos-touch-btn pos-touch-btn-warn"
+                onClick={() => {
+                  setRefundInitOrderNo(undefined);
+                  setRefundModalOpen(true);
+                }}
+              >
+                <span><RollbackOutlined /> 退货退款</span>
+                <span className="pos-hotkey-badge">{hotkeys.refund} · 原单/无单</span>
+              </button>
+
+              <button
+                type="button"
+                className="pos-touch-btn"
+                onClick={() => {
+                  setShiftInitialTab('shift');
+                  setShiftModalOpen(true);
+                }}
+              >
+                <span><SwapOutlined /> 交班 / 日结</span>
+                <span className="pos-hotkey-badge">{hotkeys.shift} · 点钞对账</span>
+              </button>
+
+              <button
+                type="button"
                 className="pos-touch-btn"
                 onClick={() => {
                   setReprintOrderNo('');
@@ -1157,8 +1201,10 @@ export const PosWorkspacePage: React.FC = () => {
         <span><strong>*</strong> 改数量</span>
         <span><strong>/</strong> 单品改价</span>
         <span><strong>{hotkeys.orderDiscount}</strong> 整单折</span>
+        <span><strong>{hotkeys.refund}</strong> 退货</span>
         <span><strong>{hotkeys.reprint}</strong> 重打</span>
         <span><strong>{hotkeys.openDrawer}</strong> 开钱箱</span>
+        <span><strong>{hotkeys.shift}</strong> 交班/日结</span>
         <span><strong>{hotkeys.priceQuery}</strong> 查价</span>
         <span><strong>{hotkeys.checkout}/空格</strong> 结账</span>
         <span><strong>{hotkeys.lockScreen}</strong> 锁屏</span>
@@ -1288,6 +1334,73 @@ export const PosWorkspacePage: React.FC = () => {
         width={520}
       >
         {receiptPreview && <pre className="receipt-preview-box">{receiptPreview.text}</pre>}
+      </Modal>
+
+      {/* 7.5 第 4 阶段：F7 退货弹窗 & F10 交接班/日结弹窗 */}
+      <RefundModal
+        open={refundModalOpen}
+        initialOrderNo={refundInitOrderNo}
+        payMethods={payMethods}
+        isPractice={isPractice}
+        onClose={() => setRefundModalOpen(false)}
+        onCompleted={(title, previewText) => {
+          setRefundModalOpen(false);
+          void initPosData();
+          setReceiptPreview({ title, text: previewText });
+        }}
+      />
+
+      <ShiftAndSettlementModal
+        open={shiftModalOpen}
+        initialTab={shiftInitialTab}
+        onClose={() => setShiftModalOpen(false)}
+        onOpenRefundForOrder={(orderNo) => {
+          setShiftModalOpen(false);
+          setRefundInitOrderNo(orderNo);
+          setRefundModalOpen(true);
+        }}
+        onShowPreview={(title, text) => {
+          setReceiptPreview({ title, text });
+        }}
+        onHandoverCompleted={(shiftNo, previewText) => {
+          setShiftModalOpen(false);
+          setActiveShift(null);
+          setHandoverSlip({ shiftNo, text: previewText });
+        }}
+      />
+
+      <Modal
+        open={Boolean(handoverSlip)}
+        title={`交接班完成 — 班次单号 ${handoverSlip?.shiftNo ?? ''}`}
+        closable={false}
+        maskClosable={false}
+        width={540}
+        footer={
+          <Space>
+            <Button
+              onClick={() => {
+                setHandoverSlip(null);
+                setShiftInitialTab('settlement');
+                setShiftModalOpen(true);
+              }}
+            >
+              继续执行今日营业日结
+            </Button>
+            <Button
+              type="primary"
+              danger
+              icon={<LogoutOutlined />}
+              onClick={() => {
+                setHandoverSlip(null);
+                invokeIpc('auth:logout').then(() => clearSession());
+              }}
+            >
+              完成交班并退出账号（换班登录）
+            </Button>
+          </Space>
+        }
+      >
+        {handoverSlip && <pre className="receipt-preview-box">{handoverSlip.text}</pre>}
       </Modal>
 
       {/* 8. F3 商品极速搜索弹窗 */}
@@ -1498,8 +1611,10 @@ export const PosWorkspacePage: React.FC = () => {
           <Descriptions.Item label={hotkeys.search}>商品模糊搜索</Descriptions.Item>
           <Descriptions.Item label={`${hotkeys.suspend} / ${hotkeys.resume}`}>挂单 / 取单</Descriptions.Item>
           <Descriptions.Item label={hotkeys.orderDiscount}>整单折扣/议价</Descriptions.Item>
+          <Descriptions.Item label={hotkeys.refund}>退货退款管理</Descriptions.Item>
           <Descriptions.Item label={hotkeys.reprint}>重打小票</Descriptions.Item>
           <Descriptions.Item label={hotkeys.openDrawer}>手动弹开钱箱</Descriptions.Item>
+          <Descriptions.Item label={hotkeys.shift}>当班查询/交接班/日结</Descriptions.Item>
           <Descriptions.Item label={hotkeys.priceQuery}>价格查询</Descriptions.Item>
           <Descriptions.Item label={`${hotkeys.checkout} / 空格`}>收款结账</Descriptions.Item>
           <Descriptions.Item label={hotkeys.lockScreen}>一键锁屏</Descriptions.Item>

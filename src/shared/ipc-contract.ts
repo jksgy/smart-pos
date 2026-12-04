@@ -44,6 +44,18 @@ import type {
   UnitDTO,
 } from './types/product';
 import type {
+  DailySettlementPreviewDTO,
+  DailySettlementResultDTO,
+  RefundOrderListItemDTO,
+  RefundReceiptDTO,
+  RefundResultDTO,
+  RefundableOrderDTO,
+  SalesOrderListItemDTO,
+  ShiftHandoverResultDTO,
+  ShiftOverviewDTO,
+  ShiftRecordListItemDTO,
+} from './types/refund-shift';
+import type {
   OpenShiftInput,
   PosQuickCreateMemberInput,
   PosQuickCreateProductInput,
@@ -71,6 +83,14 @@ import type {
   SaveSupplierInput,
   SaveUnitInput,
 } from './validation/product-schemas';
+import type {
+  DailySettlementInput,
+  LookupRefundableOrderInput,
+  QueryBizDocsInput,
+  SubmitManualRefundInput,
+  SubmitOrderRefundInput,
+  SubmitShiftHandoverInput,
+} from './validation/refund-shift-schemas';
 import type {
   ChangeOwnPasswordInput,
   ClearDemoDataInput,
@@ -174,7 +194,7 @@ export interface IpcContractMap {
   'product:getLabelTemplate': { req: void; res: PriceLabelTemplate };
   'product:saveLabelTemplate': { req: SaveLabelTemplateInput; res: PriceLabelTemplate };
 
-  // ==================== 第 3 阶段：收银前台核心闭环 ====================
+  // 第 3 阶段：收银前台核心闭环
   'pos:getInitData': {
     req: void;
     res: {
@@ -201,6 +221,24 @@ export interface IpcContractMap {
   'pos:checkout': { req: SubmitCheckoutInput; res: CheckoutResultDTO };
   'pos:reprintReceipt': { req: ReprintReceiptInput; res: { previewText: string; receipt: SalesReceiptDTO } };
   'pos:recordAudit': { req: PosRecordAuditInput; res: { recorded: true; authorizerId: number | null } };
+
+  // ==================== 第 4 阶段：退货、交接班、日结与单据查询 ====================
+  'refund:lookupOrder': { req: LookupRefundableOrderInput; res: RefundableOrderDTO };
+  'refund:submitWithOrder': { req: SubmitOrderRefundInput; res: RefundResultDTO };
+  'refund:submitWithoutOrder': { req: SubmitManualRefundInput; res: RefundResultDTO };
+  'refund:reprint': { req: { refundNo?: string }; res: { previewText: string; receipt: RefundReceiptDTO } };
+
+  'shift:currentOverview': { req: void; res: ShiftOverviewDTO };
+  'shift:detailOverview': { req: { shiftId: string }; res: ShiftOverviewDTO };
+  'shift:handover': { req: SubmitShiftHandoverInput; res: ShiftHandoverResultDTO };
+  'shift:reprint': { req: { shiftId: string }; res: { previewText: string } };
+
+  'settlement:preview': { req: DailySettlementInput; res: DailySettlementPreviewDTO };
+  'settlement:execute': { req: DailySettlementInput; res: DailySettlementResultDTO };
+
+  'order:querySales': { req: QueryBizDocsInput; res: PaginatedResult<SalesOrderListItemDTO> };
+  'order:queryRefunds': { req: QueryBizDocsInput; res: PaginatedResult<RefundOrderListItemDTO> };
+  'shift:queryHistory': { req: QueryBizDocsInput; res: PaginatedResult<ShiftRecordListItemDTO> };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -278,6 +316,19 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'pos:checkout',
   'pos:reprintReceipt',
   'pos:recordAudit',
+  'refund:lookupOrder',
+  'refund:submitWithOrder',
+  'refund:submitWithoutOrder',
+  'refund:reprint',
+  'shift:currentOverview',
+  'shift:detailOverview',
+  'shift:handover',
+  'shift:reprint',
+  'settlement:preview',
+  'settlement:execute',
+  'order:querySales',
+  'order:queryRefunds',
+  'shift:queryHistory',
 ] as const;
 
 export interface PosBridgeApi {

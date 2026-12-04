@@ -35,6 +35,14 @@ import {
   suspendCartSchema,
 } from '@shared/validation/pos-schemas';
 import {
+  dailySettlementSchema,
+  lookupRefundableOrderSchema,
+  queryBizDocsSchema,
+  submitManualRefundSchema,
+  submitOrderRefundSchema,
+  submitShiftHandoverSchema,
+} from '@shared/validation/refund-shift-schemas';
+import {
   changeOwnPasswordSchema,
   clearDemoDataSchema,
   createEmployeeSchema,
@@ -59,8 +67,10 @@ import { EmployeeService } from '../services/employee-service';
 import { PosService } from '../services/pos-service';
 import { ProductExcelService } from '../services/product-excel-service';
 import { ProductService } from '../services/product-service';
+import { RefundService } from '../services/refund-service';
 import { SettingService } from '../services/setting-service';
 import { SetupService } from '../services/setup-service';
+import { ShiftService } from '../services/shift-service';
 import { registerIpc } from './router';
 
 export function registerAllIpcHandlers(logFilePath: string): void {
@@ -464,5 +474,58 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('pos:recordAudit', posRecordAuditSchema, (input) => {
     return new PosService().recordPosAudit(input);
+  });
+
+  // ==================== 8. 第 4 阶段：退货、交接班、日结与单据核对 ====================
+  registerIpc('refund:lookupOrder', lookupRefundableOrderSchema, (input) => {
+    return new RefundService().lookupRefundableOrder(input);
+  });
+
+  registerIpc('refund:submitWithOrder', submitOrderRefundSchema, (input) => {
+    return new RefundService().submitWithOrder(input);
+  });
+
+  registerIpc('refund:submitWithoutOrder', submitManualRefundSchema, (input) => {
+    return new RefundService().submitWithoutOrder(input);
+  });
+
+  registerIpc('refund:reprint', z.object({ refundNo: z.string().trim().optional() }), (input) => {
+    return new RefundService().reprintRefund(input);
+  });
+
+  registerIpc('shift:currentOverview', null, () => {
+    return new ShiftService().getCurrentShiftOverview();
+  });
+
+  registerIpc('shift:detailOverview', z.object({ shiftId: z.string().min(1) }), (input) => {
+    return new ShiftService().getShiftDetailOverview(input.shiftId);
+  });
+
+  registerIpc('shift:handover', submitShiftHandoverSchema, (input) => {
+    return new ShiftService().submitHandover(input);
+  });
+
+  registerIpc('shift:reprint', z.object({ shiftId: z.string().min(1) }), (input) => {
+    return new ShiftService().reprintShift(input.shiftId);
+  });
+
+  registerIpc('settlement:preview', dailySettlementSchema, (input) => {
+    return new ShiftService().previewDailySettlement(input);
+  });
+
+  registerIpc('settlement:execute', dailySettlementSchema, (input) => {
+    return new ShiftService().executeDailySettlement(input);
+  });
+
+  registerIpc('order:querySales', queryBizDocsSchema, (input) => {
+    return new ShiftService().querySalesOrders(input);
+  });
+
+  registerIpc('order:queryRefunds', queryBizDocsSchema, (input) => {
+    return new ShiftService().queryRefundOrders(input);
+  });
+
+  registerIpc('shift:queryHistory', queryBizDocsSchema, (input) => {
+    return new ShiftService().queryShiftHistory(input);
   });
 }

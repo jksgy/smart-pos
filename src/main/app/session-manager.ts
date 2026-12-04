@@ -215,6 +215,39 @@ class SessionManager {
       },
     });
   }
+
+  /**
+   * 强制要求店长或店主授权（用于超期退货等特殊风控规则：即使普通岗位拥有基础退货权限也需主管放行）
+   */
+  requireSupervisorForRiskRule(
+    required: PermissionCode,
+    reasonMessage: string,
+    grantToken?: string,
+  ): { session: SessionInfo; authorizerId: number } {
+    const session = this.requireActiveSession();
+    if (session.isOwner || session.employee.roleCode === 'manager') {
+      return { session, authorizerId: session.employee.id };
+    }
+
+    if (grantToken) {
+      this.cleanupExpiredGrants();
+      const ticket = this.grantTickets.get(grantToken);
+      if (ticket && (!ticket.permission || ticket.permission === required)) {
+        this.grantTickets.delete(grantToken);
+        return { session, authorizerId: ticket.authorizerId };
+      }
+    }
+
+    throw new AppError({
+      code: 'PERMISSION_DENIED',
+      message: reasonMessage,
+      suggestion: '请呼叫店长或店主输入工号密码/刷卡进行单次授权。',
+      authRequirement: {
+        permission: required,
+        canOverride: true,
+      },
+    });
+  }
 }
 
 export const sessionManager = new SessionManager();

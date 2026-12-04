@@ -166,6 +166,94 @@ class ReceiptPrintQueue {
     return { previewText: out.previewText };
   }
 
+  /**
+   * 通用业务单据小票落盘与异步打印输出（用于退货单、交接班单、日结汇总单）
+   */
+  enqueueCustomSlip(params: {
+    jobType: 'refund' | 'shift' | 'settlement';
+    refNo: string;
+    refId: string;
+    isReprint: boolean;
+    rawBuffer: Buffer;
+    previewText: string;
+    printerConfig: PrinterConfig;
+    operatorId: number;
+  }): void {
+    void this.runCustomSlipAsync(params);
+  }
+
+  private async runCustomSlipAsync(params: {
+    jobType: 'refund' | 'shift' | 'settlement';
+    refNo: string;
+    refId: string;
+    isReprint: boolean;
+    rawBuffer: Buffer;
+    previewText: string;
+    printerConfig: PrinterConfig;
+    operatorId: number;
+  }): Promise<void> {
+    const paths = getAppPaths();
+    fs.mkdirSync(paths.printPreviewDir, { recursive: true });
+
+    const baseFile = path.join(
+      paths.printPreviewDir,
+      `${params.jobType}-${params.refNo}${params.isReprint ? '-reprint' : ''}`,
+    );
+    fs.writeFileSync(`${baseFile}.txt`, params.previewText, 'utf-8');
+    fs.writeFileSync(`${baseFile}.bin`, params.rawBuffer);
+
+    let status: 'success' | 'failed' = 'success';
+    let errorMsg: string | null = null;
+
+    try {
+      if (params.printerConfig.autoPrint || params.isReprint) {
+        if (params.printerConfig.connectionType === 'network') {
+          if (!params.printerConfig.target) {
+            throw new Error('未配置网口打印机 IP 地址');
+          }
+          await sendOverTcp(
+            params.printerConfig.target,
+            params.printerConfig.port || 9100,
+            params.rawBuffer,
+          );
+        } else if (
+          params.printerConfig.connectionType === 'windows_driver' ||
+          params.printerConfig.connectionType === 'windows_raw'
+        ) {
+          await sendViaWindowsDriver(
+            params.printerConfig.target,
+            params.previewText,
+            params.refNo,
+            params.printerConfig.paperWidth,
+          );
+        }
+      }
+    } catch (err) {
+      status = 'failed';
+      errorMsg = err instanceof Error ? err.message : String(err);
+      logger.warn(`[PrintQueue] ${params.jobType} 小票打印失败:`, err);
+    }
+
+    try {
+      const ctx = getDbContext();
+      ctx.db
+        .insert(schema.printLog)
+        .values({
+          jobType: params.jobType,
+          refId: params.refId,
+          isReprint: params.isReprint ? 1 : 0,
+          printer: `${params.printerConfig.connectionType}:${params.printerConfig.target}`,
+          status,
+          error: errorMsg,
+          operatorId: params.operatorId,
+          createdAt: Date.now(),
+        })
+        .run();
+    } catch {
+      // 测试销毁数据库后忽略
+    }
+  }
+
   private async drainQueue(): Promise<void> {
     if (this.processing) return;
     this.processing = true;

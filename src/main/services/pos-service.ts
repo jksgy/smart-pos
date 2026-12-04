@@ -70,12 +70,21 @@ export class PosService {
     const bizSettings = settingRepo.getBusinessSettings();
     const bizDate = computeBizDate(Date.now(), bizSettings.bizDayCutoff);
 
-    // 若当前终端尚无开启中的班次，自动为当班收银员开启班次
-    const activeShift = posRepo.ensureOrOpenShift({
-      terminalId: session.terminal.id,
-      cashierId: session.employee.id,
-      bizDate,
-    });
+    // 若当前营业日尚未日结锁定且尚无开启中的班次，自动为当班收银员开启班次
+    const isSettled = Boolean(
+      this.ctx.db
+        .select({ id: schema.dailySettlement.id })
+        .from(schema.dailySettlement)
+        .where(eq(schema.dailySettlement.bizDate, bizDate))
+        .get(),
+    );
+    const activeShift = isSettled
+      ? posRepo.getActiveShift(session.terminal.id)
+      : posRepo.ensureOrOpenShift({
+          terminalId: session.terminal.id,
+          cashierId: session.employee.id,
+          bizDate,
+        });
 
     return {
       payMethods: posRepo.listEnabledPayMethods(false),
@@ -92,6 +101,18 @@ export class PosService {
     const posRepo = new PosRepository(this.ctx.db);
     const settingRepo = new SettingRepository(this.ctx.db);
     const bizDate = computeBizDate(Date.now(), settingRepo.getBusinessSettings().bizDayCutoff);
+
+    const settled = this.ctx.db
+      .select({ id: schema.dailySettlement.id })
+      .from(schema.dailySettlement)
+      .where(eq(schema.dailySettlement.bizDate, bizDate))
+      .get();
+    if (settled) {
+      throw new AppError({
+        code: 'BUSINESS_RULE_VIOLATION',
+        message: `营业日 ${bizDate} 已完成日结锁定，禁止开启该日新班次`,
+      });
+    }
 
     return posRepo.ensureOrOpenShift({
       terminalId: session.terminal.id,
