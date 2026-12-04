@@ -1,0 +1,35 @@
+appId: com.smartpos.local
+productName: 智慧收银
+copyright: Copyright © 2026 智慧收银
+directories:
+  buildResources: resources
+  output: release
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!tests/*'
+  - '!docs/*'
+  - '!scripts/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!{.eslintignore,eslint.config.mjs,.prettierrc,drizzle.config.ts,vitest.config.ts}'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+asarUnpack:
+  - '**/*.node'
+  - '**/src/main/db/migrations/**'
+extraResources:
+  - from: src/main/db/migrations
+    to: migrations
+win:
+  executableName: SmartPOS
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: 智慧收银
+  artifactName: ${productName}-Setup-${version}.${ext}
+npmRebuild: false

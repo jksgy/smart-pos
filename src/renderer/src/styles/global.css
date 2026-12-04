@@ -1,0 +1,132 @@
+/* 全局样式与收银台高对比度大按钮规范（适配 1024×768 ~ 1920×1080 及触摸屏） */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family:
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'PingFang SC',
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 允许输入框与日志文本正常选中复制 */
+input,
+textarea,
+pre,
+.selectable-text {
+  user-select: text;
+}
+
+/* 收银台主题色变量 */
+.pos-shell-light {
+  --pos-bg: #f0f2f5;
+  --pos-panel-bg: #ffffff;
+  --pos-header-bg: #0f172a;
+  --pos-header-text: #f8fafc;
+  --pos-border: #d9dee7;
+  --pos-text: #111827;
+  --pos-subtext: #4b5563;
+  --pos-row-hover: #f1f5f9;
+  --pos-row-selected: #dbeafe;
+  --pos-total-bg: #fff7ed;
+  --pos-total-border: #fdba74;
+  --pos-total-price: #dc2626;
+  --pos-footer-bg: #1e293b;
+  --pos-footer-text: #e2e8f0;
+}
+
+.pos-shell-dark {
+  --pos-bg: #0b1120;
+  --pos-panel-bg: #162032;
+  --pos-header-bg: #020617;
+  --pos-header-text: #f8fafc;
+  --pos-border: #2a3950;
+  --pos-text: #f1f5f9;
+  --pos-subtext: #94a3b8;
+  --pos-row-hover: #1e293b;
+  --pos-row-selected: #1d4ed8;
+  --pos-total-bg: #27171a;
+  --pos-total-border: #7f1d1d;
+  --pos-total-price: #f87171;
+  --pos-footer-bg: #020617;
+  --pos-footer-text: #cbd5e1;
+}
+
+.pos-touch-btn {
+  min-height: 54px;
+  min-width: 88px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid var(--pos-border);
+  background: var(--pos-panel-bg);
+  color: var(--pos-text);
+  transition: background-color 0.08s ease;
+}
+
+.pos-touch-btn:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.pos-touch-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.pos-touch-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pos-touch-btn-primary {
+  background: #16a34a;
+  border-color: #15803d;
+  color: #ffffff;
+  font-size: 20px;
+  min-height: 64px;
+}
+
+.pos-touch-btn-warn {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+.pos-hotkey-badge {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.78;
+}
+
+.receipt-preview-box {
+  font-family: 'Consolas', 'Courier New', 'SimSun', monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #fffef8;
+  color: #111827;
+  border: 1px dashed #9ca3af;
+  padding: 16px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 440px;
+  overflow-y: auto;
+}
