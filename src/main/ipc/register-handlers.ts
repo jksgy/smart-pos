@@ -24,6 +24,17 @@ import {
   saveUnitSchema,
 } from '@shared/validation/product-schemas';
 import {
+  cartSnapshotSchema,
+  openShiftSchema,
+  posQuickCreateMemberSchema,
+  posQuickCreateProductSchema,
+  posRecordAuditSchema,
+  posSearchMemberSchema,
+  reprintReceiptSchema,
+  submitCheckoutSchema,
+  suspendCartSchema,
+} from '@shared/validation/pos-schemas';
+import {
   changeOwnPasswordSchema,
   clearDemoDataSchema,
   createEmployeeSchema,
@@ -45,6 +56,7 @@ import {
 import { AuthService } from '../services/auth-service';
 import { CatalogService } from '../services/catalog-service';
 import { EmployeeService } from '../services/employee-service';
+import { PosService } from '../services/pos-service';
 import { ProductExcelService } from '../services/product-excel-service';
 import { ProductService } from '../services/product-service';
 import { SettingService } from '../services/setting-service';
@@ -395,5 +407,62 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('product:saveLabelTemplate', saveLabelTemplateSchema, (input) => {
     return new ProductService().saveLabelTemplate(input);
+  });
+
+  // ==================== 7. 第 3 阶段：收银前台核心闭环 ====================
+  registerIpc('pos:getInitData', null, () => {
+    return new PosService().getInitData();
+  });
+
+  registerIpc('pos:openShift', openShiftSchema, (input) => {
+    return new PosService().openShift(input);
+  });
+
+  registerIpc('pos:saveCurrentCart', cartSnapshotSchema, (input) => {
+    return new PosService().saveCurrentCart(input);
+  });
+
+  registerIpc('pos:clearCurrentCart', null, () => {
+    return new PosService().clearCurrentCart();
+  });
+
+  registerIpc('pos:suspendCart', suspendCartSchema, (input) => {
+    return new PosService().suspendCart(input);
+  });
+
+  registerIpc('pos:listSuspended', null, () => {
+    return new PosService().listSuspended();
+  });
+
+  registerIpc('pos:resumeSuspended', z.object({ id: z.string().min(1) }), (input) => {
+    return new PosService().resumeSuspended(input.id);
+  });
+
+  registerIpc('pos:cancelSuspended', z.object({ id: z.string().min(1) }), (input) => {
+    return new PosService().cancelSuspended(input.id);
+  });
+
+  registerIpc('pos:quickCreateProduct', posQuickCreateProductSchema, (input) => {
+    return new PosService().quickCreateProduct(input);
+  });
+
+  registerIpc('pos:searchMember', posSearchMemberSchema, (input) => {
+    return new PosService().searchMember(input);
+  });
+
+  registerIpc('pos:quickCreateMember', posQuickCreateMemberSchema, (input) => {
+    return new PosService().quickCreateMember(input);
+  });
+
+  registerIpc('pos:checkout', submitCheckoutSchema, (input) => {
+    return new PosService().submitCheckout(input);
+  });
+
+  registerIpc('pos:reprintReceipt', reprintReceiptSchema, (input) => {
+    return new PosService().reprintReceipt(input);
+  });
+
+  registerIpc('pos:recordAudit', posRecordAuditSchema, (input) => {
+    return new PosService().recordPosAudit(input);
   });
 }

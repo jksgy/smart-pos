@@ -1,10 +1,5 @@
 /**
  * IPC 通道白名单与强类型调用契约（preload contextBridge 唯一暴露的接口定义）
- *
- * 安全原则（见需求第 2 节）：
- * - 渲染进程严禁直接访问 Node / Electron API；
- * - 仅允许调用 ALLOWED_IPC_CHANNELS 中列出的白名单通道；
- * - 所有返回值统一封装在 IpcResult<T> 中。
  */
 
 import type { IpcResult } from './errors';
@@ -24,10 +19,21 @@ import type {
   SupervisorAuthResult,
 } from './types/domain';
 import type {
+  ActiveShiftDTO,
+  CartMemberSnapshot,
+  CartSnapshot,
+  CheckoutResultDTO,
+  PayMethodDTO,
+  QuickPanelGroupDTO,
+  SalesReceiptDTO,
+  SuspendedOrderDTO,
+} from './types/pos';
+import type {
   BarcodeLookupResult,
   BrandDTO,
   CategoryNodeDTO,
   FastSearchResult,
+  PosSkuHitDTO,
   PriceHistoryDTO,
   PriceLabelTemplate,
   ProductDetailDTO,
@@ -37,6 +43,16 @@ import type {
   SupplierDTO,
   UnitDTO,
 } from './types/product';
+import type {
+  OpenShiftInput,
+  PosQuickCreateMemberInput,
+  PosQuickCreateProductInput,
+  PosRecordAuditInput,
+  PosSearchMemberInput,
+  ReprintReceiptInput,
+  SubmitCheckoutInput,
+  SuspendCartInput,
+} from './validation/pos-schemas';
 import type {
   BatchChangeCategoryInput,
   BatchChangePriceInput,
@@ -75,7 +91,6 @@ import type {
   UpdateTerminalInput,
 } from './validation/schemas';
 
-/** IPC 通道映射表：ChannelName -> { req: 请求参数类型; res: 成功返回数据类型 } */
 export interface IpcContractMap {
   // 系统引导与状态
   'app:bootstrap': { req: void; res: BootstrapStatus };
@@ -116,7 +131,7 @@ export interface IpcContractMap {
   // 审计日志
   'audit:queryLogs': { req: QueryLogsInput; res: PaginatedResult<OperationLogDTO> };
 
-  // ==================== 第 2 阶段：分类、品牌、单位、供应商 ====================
+  // 分类、品牌、单位、供应商
   'category:tree': { req: void; res: CategoryNodeDTO[] };
   'category:save': { req: SaveCategoryInput; res: CategoryNodeDTO[] };
   'category:delete': { req: { id: number }; res: CategoryNodeDTO[] };
@@ -133,7 +148,7 @@ export interface IpcContractMap {
   'supplier:save': { req: SaveSupplierInput; res: SupplierDTO };
   'supplier:delete': { req: { id: number }; res: { deleted: true } };
 
-  // ==================== 第 2 阶段：商品档案、高速检索、导入导出、价签 ====================
+  // 商品档案、高速检索、导入导出、价签
   'product:query': { req: QueryProductsInput; res: PaginatedResult<ProductListItemDTO> };
   'product:detail': { req: { productId: number }; res: ProductDetailDTO };
   'product:save': { req: SaveProductInput; res: ProductDetailDTO };
@@ -158,11 +173,38 @@ export interface IpcContractMap {
 
   'product:getLabelTemplate': { req: void; res: PriceLabelTemplate };
   'product:saveLabelTemplate': { req: SaveLabelTemplateInput; res: PriceLabelTemplate };
+
+  // ==================== 第 3 阶段：收银前台核心闭环 ====================
+  'pos:getInitData': {
+    req: void;
+    res: {
+      payMethods: PayMethodDTO[];
+      quickGroups: QuickPanelGroupDTO[];
+      activeShift: ActiveShiftDTO | null;
+      restoredCart: CartSnapshot | null;
+      suspendedCount: number;
+    };
+  };
+  'pos:openShift': { req: OpenShiftInput; res: ActiveShiftDTO };
+  'pos:saveCurrentCart': { req: CartSnapshot; res: { saved: true } };
+  'pos:clearCurrentCart': { req: void; res: { cleared: true } };
+
+  'pos:suspendCart': { req: SuspendCartInput; res: SuspendedOrderDTO };
+  'pos:listSuspended': { req: void; res: SuspendedOrderDTO[] };
+  'pos:resumeSuspended': { req: { id: string }; res: CartSnapshot };
+  'pos:cancelSuspended': { req: { id: string }; res: { cancelled: true } };
+
+  'pos:quickCreateProduct': { req: PosQuickCreateProductInput; res: PosSkuHitDTO };
+  'pos:searchMember': { req: PosSearchMemberInput; res: CartMemberSnapshot[] };
+  'pos:quickCreateMember': { req: PosQuickCreateMemberInput; res: CartMemberSnapshot };
+
+  'pos:checkout': { req: SubmitCheckoutInput; res: CheckoutResultDTO };
+  'pos:reprintReceipt': { req: ReprintReceiptInput; res: { previewText: string; receipt: SalesReceiptDTO } };
+  'pos:recordAudit': { req: PosRecordAuditInput; res: { recorded: true; authorizerId: number | null } };
 }
 
 export type IpcChannel = keyof IpcContractMap;
 
-/** 运行时白名单数组，preload 中严格校验 channel 是否在此列表中 */
 export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'app:bootstrap',
   'setup:initialize',
@@ -222,9 +264,22 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'product:exportExcel',
   'product:getLabelTemplate',
   'product:saveLabelTemplate',
+  'pos:getInitData',
+  'pos:openShift',
+  'pos:saveCurrentCart',
+  'pos:clearCurrentCart',
+  'pos:suspendCart',
+  'pos:listSuspended',
+  'pos:resumeSuspended',
+  'pos:cancelSuspended',
+  'pos:quickCreateProduct',
+  'pos:searchMember',
+  'pos:quickCreateMember',
+  'pos:checkout',
+  'pos:reprintReceipt',
+  'pos:recordAudit',
 ] as const;
 
-/** 暴露在 window.posApi 上的客户端接口类型 */
 export interface PosBridgeApi {
   invoke<K extends IpcChannel>(
     channel: K,

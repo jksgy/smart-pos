@@ -1,17 +1,18 @@
 /**
- * 收银前台主界面（横屏 60% / 40% 经典高对比度大按钮布局）
+ * 收银前台核心工作台（第 3 阶段完整闭环版）
  *
- * 第 1~2 阶段已实装：
- * - 全局 USB 扫码枪自动捕获 + 顶部条码/编码/拼音首字母极速录入框（微秒级响应耗时展示）；
- * - F3 商品模糊搜索弹窗（支持键盘 ↑ / ↓ 选行、Enter 录入）；
- * - F11 价格查询弹窗（仅查价、看库存与会员价，不入购物车）；
- * - 称重 13/18 位条码自动解析反算重量与总价；
- * - 购物车基础列表预览（+ / - / Delete 调整行，第 3 阶段将接入挂单、持久化与结账收银闭环）；
- * - F1 快捷键速查、F6 折扣权限与店长单次授权、F9 开钱箱审计、测试小票预览、Ctrl+L 锁屏。
+ * 完整支持：
+ * - 扫码枪全局捕获 / 拼音码与模糊检索 (F3) / 13&18位称重码反算 / 无码快捷面板与临时商品 / 未知条码现场快速建档；
+ * - 购物车行操作：+ / - / * 改数量 / / 单品改价或打折 / 赠品标记 / Delete 删行 / 清空（全部接入 RBAC 与店长单次授权）；
+ * - 会员查询与快速注册绑定 (F2)，自动应用最优会员价或等级折扣；
+ * - 挂单 (F4) 与取单 (F5，支持多笔持久化与超时提醒) + 150ms 防抖实时持久化防断电丢单；
+ * - 收款结账 (F12 / 空格)：现金快捷面额、多方式组合支付、找零计算、单一原子事务落库、ESC/POS 小票打印与自动弹钱箱；
+ * - 重打上一单或指定单号小票 (F8)、价格查询 (F11)、开班备用金设置、练习/培训模式。
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   Badge,
   Button,
   Descriptions,
@@ -21,6 +22,7 @@ import {
   Modal,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -41,35 +43,33 @@ import {
   SearchOutlined,
   BarcodeOutlined,
   DeleteOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  AppstoreAddOutlined,
+  GiftOutlined,
+  EditOutlined,
+  ExperimentOutlined,
 } from '@ant-design/icons';
-import {
-  bpToFoldString,
-  calcLineAmount,
-  fenToYuanString,
-  foldToBp,
-  milliToQtyString,
-} from '@shared/money';
-import { canApplyDiscount, hasPermission } from '@shared/permissions';
+import { bpToFoldString, fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
+import { hasPermission } from '@shared/permissions';
+import { calculateCart } from '@shared/pricing/cart-calculator';
 import type { PosSkuHitDTO } from '@shared/types/product';
 import { formatDateTime } from '@shared/utils/biz-date';
 import { invokeIpc, showAppError } from '../../api/ipc-client';
 import { useHasPermission } from '../../components/PermissionGuard';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { useAppStore } from '../../stores/app-store';
+import { usePosCartStore } from '../../stores/pos-cart-store';
 import { playBeepError, playBeepSuccess } from '../../utils/sound';
-
-interface PreviewCartLine {
-  lineKey: string;
-  skuId: number;
-  barcode: string;
-  name: string;
-  specText: string;
-  unitName: string;
-  isWeighted: boolean;
-  unitPriceFen: number;
-  qtyMilli: number;
-  subtotalFen: number;
-}
+import { CheckoutModal } from './components/CheckoutModal';
+import {
+  LinePriceAdjustModal,
+  OrderAdjustModal,
+  QtyEditModal,
+} from './components/LineAndOrderAdjustModals';
+import { MemberBindModal } from './components/MemberBindModal';
+import { QuickPanelModal, UnknownBarcodeModal } from './components/QuickPanelAndTempModal';
+import { ResumeListModal, SuspendInputModal } from './components/SuspendAndResumeModal';
 
 export const PosWorkspacePage: React.FC = () => {
   const session = useAppStore((s) => s.session);
@@ -82,38 +82,80 @@ export const PosWorkspacePage: React.FC = () => {
   const updateBusinessState = useAppStore((s) => s.updateBusinessState);
   const requestSupervisorAuth = useAppStore((s) => s.requestSupervisorAuth);
 
+  // 购物车 Store
+  const lines = usePosCartStore((s) => s.lines);
+  const selectedLineId = usePosCartStore((s) => s.selectedLineId);
+  const member = usePosCartStore((s) => s.member);
+  const orderAdjustment = usePosCartStore((s) => s.orderAdjustment);
+  const isPractice = usePosCartStore((s) => s.isPractice);
+  const payMethods = usePosCartStore((s) => s.payMethods);
+  const quickGroups = usePosCartStore((s) => s.quickGroups);
+  const activeShift = usePosCartStore((s) => s.activeShift);
+  const suspendedCount = usePosCartStore((s) => s.suspendedCount);
+  const restoredBanner = usePosCartStore((s) => s.restoredBanner);
+
+  const initPosData = usePosCartStore((s) => s.initPosData);
+  const dismissRestoredBanner = usePosCartStore((s) => s.dismissRestoredBanner);
+  const setActiveShift = usePosCartStore((s) => s.setActiveShift);
+  const setSuspendedCount = usePosCartStore((s) => s.setSuspendedCount);
+  const getSnapshot = usePosCartStore((s) => s.getSnapshot);
+  const selectLine = usePosCartStore((s) => s.selectLine);
+  const moveSelection = usePosCartStore((s) => s.moveSelection);
+  const addProductHit = usePosCartStore((s) => s.addProductHit);
+  const addTempProduct = usePosCartStore((s) => s.addTempProduct);
+  const updateLineQty = usePosCartStore((s) => s.updateLineQty);
+  const stepSelectedQty = usePosCartStore((s) => s.stepSelectedQty);
+  const applyLineManualPrice = usePosCartStore((s) => s.applyLineManualPrice);
+  const toggleLineGift = usePosCartStore((s) => s.toggleLineGift);
+  const removeLine = usePosCartStore((s) => s.removeLine);
+  const setMember = usePosCartStore((s) => s.setMember);
+  const setOrderAdjustment = usePosCartStore((s) => s.setOrderAdjustment);
+  const setPracticeMode = usePosCartStore((s) => s.setPracticeMode);
+  const loadSnapshot = usePosCartStore((s) => s.loadSnapshot);
+  const clearCartAndNewId = usePosCartStore((s) => s.clearCartAndNewId);
+
   const canEnterAdmin = useHasPermission('admin.access');
+  const canPractice = useHasPermission('pos.practice_mode');
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [scanInput, setScanInput] = useState('');
   const [lastLookupMs, setLastLookupMs] = useState<number | null>(null);
-  const [cartLines, setCartLines] = useState<PreviewCartLine[]>([]);
-  const [selectedIdx, setSelectedIdx] = useState<number>(-1);
 
-  // F3 商品搜索弹窗状态
+  // 各功能弹窗状态
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [quickPanelOpen, setQuickPanelOpen] = useState(false);
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
+  const [qtyEditTargetId, setQtyEditTargetId] = useState<string | null>(null);
+  const [priceEditTargetId, setPriceEditTargetId] = useState<string | null>(null);
+  const [orderAdjOpen, setOrderAdjOpen] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
+  const [resumeOpen, setResumeOpen] = useState(false);
+
+  // F8 重打小票弹窗
+  const [reprintModalOpen, setReprintModalOpen] = useState(false);
+  const [reprintOrderNo, setReprintOrderNo] = useState('');
+  const [receiptPreview, setReceiptPreview] = useState<{ title: string; text: string } | null>(null);
+
+  // F3 搜索与 F11 查价
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [searchResults, setSearchResults] = useState<PosSkuHitDTO[]>([]);
   const [searchHighlightIdx, setSearchHighlightIdx] = useState(0);
-  const [searchStats, setSearchStats] = useState<{ elapsedMs: number; totalSkus: number }>({
-    elapsedMs: 0,
-    totalSkus: 0,
-  });
+  const [searchStats, setSearchStats] = useState({ elapsedMs: 0, totalSkus: 0 });
 
-  // F11 价格查询弹窗状态
   const [priceQueryOpen, setPriceQueryOpen] = useState(false);
   const [priceQueryInput, setPriceQueryInput] = useState('');
   const [priceQueryHit, setPriceQueryHit] = useState<PosSkuHitDTO | null>(null);
   const [priceQueryMs, setPriceQueryMs] = useState<number | null>(null);
 
-  // 其他功能弹窗
+  // 开班备用金弹窗 & 其他弹窗
+  const [shiftCashOpen, setShiftCashOpen] = useState(false);
+  const [openingCashYuan, setOpeningCashYuan] = useState<number>(200);
   const [helpOpen, setHelpOpen] = useState(false);
   const [drawerModalOpen, setDrawerModalOpen] = useState(false);
   const [drawerReason, setDrawerReason] = useState('日常备零/兑零');
   const [drawerLoading, setDrawerLoading] = useState(false);
-  const [discountModalOpen, setDiscountModalOpen] = useState(false);
-  const [targetFold, setTargetFold] = useState<number>(8.5);
-  const [receiptPreview, setReceiptPreview] = useState<{ text: string; path: string } | null>(null);
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string }>();
 
@@ -121,56 +163,43 @@ export const PosWorkspacePage: React.FC = () => {
   const searchInputRef = useRef<InputRef>(null);
   const priceQueryInputRef = useRef<InputRef>(null);
 
+  // 实时纯函数计价结果（100 行商品耗时 < 0.2ms）
+  const calc = useMemo(
+    () =>
+      calculateCart(lines, member, orderAdjustment, {
+        roundingMode: businessSettings.roundingMode,
+      }),
+    [lines, member, orderAdjustment, businessSettings.roundingMode],
+  );
+
+  const selectedRawLine = useMemo(
+    () => lines.find((l) => l.lineId === selectedLineId) ?? null,
+    [lines, selectedLineId],
+  );
+
+  useEffect(() => {
+    void initPosData();
+  }, [initPosData]);
+
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  /** 将命中的商品加入购物车列表（遵循系统设置“重复扫码合并行”开关） */
-  const appendHitToCart = useCallback(
+  const handleAddHitWithStockHint = useCallback(
     (hit: PosSkuHitDTO) => {
-      const isWeighted = hit.productType === 'weighted';
-      const addQty = hit.weightedParsed ? hit.weightedParsed.weightMilli : 1000;
-      const fixedAmount = hit.weightedParsed?.amountFen;
-
-      setCartLines((prev) => {
-        if (!isWeighted && businessSettings.mergeDuplicateScan) {
-          const existIdx = prev.findIndex((l) => l.skuId === hit.skuId && !l.isWeighted);
-          if (existIdx >= 0) {
-            const next = [...prev];
-            const target = next[existIdx]!;
-            const nextQty = target.qtyMilli + addQty;
-            next[existIdx] = {
-              ...target,
-              qtyMilli: nextQty,
-              subtotalFen: calcLineAmount(target.unitPriceFen, nextQty),
-            };
-            setSelectedIdx(existIdx);
-            return next;
-          }
+      const { negativeStockWarn } = addProductHit(hit, businessSettings.mergeDuplicateScan);
+      if (negativeStockWarn) {
+        if (!businessSettings.allowNegativeStock) {
+          message.warning(`注意：商品「${hit.name}」账面库存不足，结账时将拦截`);
+        } else {
+          message.info(`提示：商品「${hit.name}」当前为负库存销售，请稍后补录采购入库`);
         }
-
-        const newLine: PreviewCartLine = {
-          lineKey: `${hit.skuId}-${Date.now()}-${Math.random()}`,
-          skuId: hit.skuId,
-          barcode: hit.matchedBarcode || hit.primaryBarcode,
-          name: hit.name,
-          specText: hit.specText,
-          unitName: hit.unitName,
-          isWeighted,
-          unitPriceFen: hit.retailPrice,
-          qtyMilli: addQty,
-          subtotalFen: fixedAmount ?? calcLineAmount(hit.retailPrice, addQty),
-        };
-        const next = [...prev, newLine];
-        setSelectedIdx(next.length - 1);
-        return next;
-      });
+      }
     },
-    [businessSettings.mergeDuplicateScan],
+    [addProductHit, businessSettings.mergeDuplicateScan, businessSettings.allowNegativeStock],
   );
 
-  /** 打开 F3 搜索弹窗并执行高速检索 */
   const openSearchWithKeyword = useCallback(async (kw: string) => {
     setSearchKeyword(kw);
     setSearchModalOpen(true);
@@ -186,29 +215,26 @@ export const PosWorkspacePage: React.FC = () => {
     setTimeout(() => searchInputRef.current?.focus(), 60);
   }, []);
 
-  /** 处理扫码枪或顶部输入框提交 */
   const handleBarcodeOrKeywordSubmit = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text) return;
       setScanInput('');
 
-      // 1. 先尝试精确条码 / 电子秤称重码 O(1) 查找
       const lookupRes = await invokeIpc('product:lookupBarcode', { barcode: text });
       if (lookupRes.ok && lookupRes.data.hit) {
         playBeepSuccess(businessSettings.enableSound);
         setLastLookupMs(lookupRes.data.elapsedMs);
-        appendHitToCart(lookupRes.data.hit);
+        handleAddHitWithStockHint(lookupRes.data.hit);
         return;
       }
 
-      // 2. 若包含字母/中文（如拼音首字母 kkkl），自动转入模糊搜索
       if (!/^\d{8,18}$/.test(text)) {
         const searchRes = await invokeIpc('product:fastSearch', { keyword: text, limit: 30 });
         if (searchRes.ok && searchRes.data.items.length === 1) {
           playBeepSuccess(businessSettings.enableSound);
           setLastLookupMs(searchRes.data.elapsedMs);
-          appendHitToCart(searchRes.data.items[0]!);
+          handleAddHitWithStockHint(searchRes.data.items[0]!);
           return;
         }
         if (searchRes.ok && searchRes.data.items.length > 1) {
@@ -225,27 +251,141 @@ export const PosWorkspacePage: React.FC = () => {
         }
       }
 
-      // 3. 未找到商品：警告音 + 明确提示
+      // 扫到不存在的条码 -> 警告提示音 + 打开现场快速建档弹窗
       playBeepError(businessSettings.enableSound);
-      Modal.warning({
-        title: `未找到条码或商品「${text}」`,
-        content: '请核对条码是否已建档，或按 F3 通过商品名称模糊查找（第 3 阶段将支持收银台现场一键建档）。',
-        okText: '知道了 (Enter)',
-      });
+      setUnknownBarcode(text);
     },
-    [appendHitToCart, businessSettings.enableSound],
+    [businessSettings.enableSound, handleAddHitWithStockHint],
+  );
+
+  /** 删除指定行（按设置校验是否需要店长授权并写日志） */
+  const handleDeleteLineWithAuth = useCallback(
+    async (lineId: string) => {
+      if (!session) return;
+      const target = lines.find((l) => l.lineId === lineId);
+      if (!target) return;
+
+      if (businessSettings.requireAuthOnDeleteLine) {
+        const selfHas = hasPermission(session.permissions, 'pos.delete_line', session.isOwner);
+        if (!selfHas) {
+          playBeepError(businessSettings.enableSound);
+          const auth = await requestSupervisorAuth({
+            title: `删除商品行 — ${target.productName}`,
+            requiredPermission: 'pos.delete_line',
+            defaultReason: '顾客取消购买该商品',
+          });
+          if (!auth) return;
+          await invokeIpc('pos:recordAudit', {
+            action: 'pos.delete_line',
+            targetId: target.barcode,
+            beforeValue: target,
+            reason: '经店长授权删除购物车行',
+            grantToken: auth.grantToken,
+          });
+        } else {
+          await invokeIpc('pos:recordAudit', {
+            action: 'pos.delete_line',
+            targetId: target.barcode,
+            beforeValue: target,
+            reason: '删除购物车商品行',
+          });
+        }
+      }
+      removeLine(lineId);
+    },
+    [
+      session,
+      lines,
+      businessSettings.requireAuthOnDeleteLine,
+      businessSettings.enableSound,
+      requestSupervisorAuth,
+      removeLine,
+    ],
+  );
+
+  /** 清空整个购物车（二次确认 + 权限/授权保护） */
+  const handleClearCartConfirm = useCallback(() => {
+    if (!session || lines.length === 0) return;
+    Modal.confirm({
+      title: '确定清空整个购物车吗？',
+      content: `当前共有 ${lines.length} 行商品，清空后不可撤销。`,
+      okText: '确认清空',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        if (businessSettings.requireAuthOnDeleteLine) {
+          const selfHas = hasPermission(session.permissions, 'pos.clear_cart', session.isOwner);
+          if (!selfHas) {
+            const auth = await requestSupervisorAuth({
+              title: '整单清空购物车',
+              requiredPermission: 'pos.clear_cart',
+              defaultReason: '顾客整单放弃购买',
+            });
+            if (!auth) return;
+            await invokeIpc('pos:recordAudit', {
+              action: 'pos.clear_cart',
+              beforeValue: { lineCount: lines.length },
+              grantToken: auth.grantToken,
+            });
+          }
+        }
+        clearCartAndNewId(true);
+      },
+    });
+  }, [
+    session,
+    lines.length,
+    businessSettings.requireAuthOnDeleteLine,
+    requestSupervisorAuth,
+    clearCartAndNewId,
+  ]);
+
+  /** 标记/取消赠品（需 pos.mark_gift 权限或店长授权） */
+  const handleToggleGift = useCallback(
+    async (lineId: string) => {
+      if (!session) return;
+      const target = lines.find((l) => l.lineId === lineId);
+      if (!target) return;
+
+      if (!target.isGift) {
+        const selfHas = hasPermission(session.permissions, 'pos.mark_gift', session.isOwner);
+        let authId: number | null = session.employee.id;
+        if (!selfHas) {
+          const auth = await requestSupervisorAuth({
+            title: `标记赠品 — ${target.productName}`,
+            requiredPermission: 'pos.mark_gift',
+            defaultReason: '活动赠送商品',
+          });
+          if (!auth) return;
+          authId = auth.authorizerId;
+        }
+        toggleLineGift(lineId, authId);
+      } else {
+        toggleLineGift(lineId, null);
+      }
+    },
+    [session, lines, requestSupervisorAuth, toggleLineGift],
   );
 
   const anyModalOpen =
-    helpOpen ||
-    drawerModalOpen ||
-    discountModalOpen ||
-    pwdModalOpen ||
+    checkoutOpen ||
+    memberModalOpen ||
+    quickPanelOpen ||
+    Boolean(unknownBarcode) ||
+    Boolean(qtyEditTargetId) ||
+    Boolean(priceEditTargetId) ||
+    orderAdjOpen ||
+    suspendOpen ||
+    resumeOpen ||
+    reprintModalOpen ||
+    Boolean(receiptPreview) ||
     searchModalOpen ||
     priceQueryOpen ||
-    Boolean(receiptPreview);
+    shiftCashOpen ||
+    helpOpen ||
+    drawerModalOpen ||
+    pwdModalOpen;
 
-  // 全局扫码枪捕获（即使输入框未聚焦也能毫秒级识别扫码）
   useBarcodeScanner({
     enabled: Boolean(session && !session.locked && !anyModalOpen),
     onScan: (code) => {
@@ -253,130 +393,124 @@ export const PosWorkspacePage: React.FC = () => {
     },
   });
 
-  // 收银台键盘快捷键监听（F1 / F3 / F6 / F9 / F11 / ↑ / ↓ / + / - / Delete）
+  // 全套收银台快捷键绑定（见需求第 5.1 节快捷键表格）
   useEffect(() => {
     if (!session || session.locked) return;
     const onKeyDown = (e: KeyboardEvent): void => {
       if (anyModalOpen) return;
       const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
-      const inInput = activeTag === 'input' || activeTag === 'textarea';
+      const focusInEditable = activeTag === 'input' || activeTag === 'textarea';
+      // 焦点在空的扫码框上时，仍允许直接使用 空格 / ↑ / ↓ / + / - / * / / / Delete 操作购物车
+      const onEmptyScanInput =
+        document.activeElement === scanInputRef.current?.input && scanInput.length === 0;
+      const inInput = focusInEditable && !onEmptyScanInput;
+
       const keyUpper = e.key.toUpperCase();
 
       if (keyUpper === hotkeys.help.toUpperCase()) {
         e.preventDefault();
         setHelpOpen(true);
+      } else if (keyUpper === hotkeys.member.toUpperCase()) {
+        e.preventDefault();
+        setMemberModalOpen(true);
       } else if (keyUpper === hotkeys.search.toUpperCase()) {
         e.preventDefault();
         void openSearchWithKeyword('');
+      } else if (keyUpper === hotkeys.suspend.toUpperCase()) {
+        e.preventDefault();
+        if (lines.length > 0) setSuspendOpen(true);
+      } else if (keyUpper === hotkeys.resume.toUpperCase()) {
+        e.preventDefault();
+        setResumeOpen(true);
+      } else if (keyUpper === hotkeys.orderDiscount.toUpperCase()) {
+        e.preventDefault();
+        if (lines.length > 0) setOrderAdjOpen(true);
+      } else if (keyUpper === hotkeys.reprint.toUpperCase()) {
+        e.preventDefault();
+        setReprintOrderNo('');
+        setReprintModalOpen(true);
+      } else if (keyUpper === hotkeys.openDrawer.toUpperCase()) {
+        e.preventDefault();
+        setDrawerModalOpen(true);
       } else if (keyUpper === hotkeys.priceQuery.toUpperCase()) {
         e.preventDefault();
         setPriceQueryHit(null);
         setPriceQueryInput('');
         setPriceQueryOpen(true);
         setTimeout(() => priceQueryInputRef.current?.focus(), 60);
-      } else if (keyUpper === hotkeys.openDrawer.toUpperCase()) {
-        e.preventDefault();
-        setDrawerModalOpen(true);
-      } else if (keyUpper === hotkeys.orderDiscount.toUpperCase()) {
-        e.preventDefault();
-        setDiscountModalOpen(true);
-      } else if (!inInput && cartLines.length > 0) {
+      } else if (
+        keyUpper === hotkeys.checkout.toUpperCase() ||
+        (e.key === ' ' && !inInput)
+      ) {
+        if (lines.length > 0) {
+          e.preventDefault();
+          setCheckoutOpen(true);
+        }
+      } else if (!inInput && lines.length > 0) {
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setSelectedIdx((i) => Math.max(0, i - 1));
+          moveSelection(-1);
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          setSelectedIdx((i) => Math.min(cartLines.length - 1, i + 1));
+          moveSelection(1);
         } else if (e.key === '+' || e.key === '=') {
           e.preventDefault();
-          setCartLines((prev) =>
-            prev.map((l, idx) => {
-              if (idx !== selectedIdx || l.isWeighted) return l;
-              const q = l.qtyMilli + 1000;
-              return { ...l, qtyMilli: q, subtotalFen: calcLineAmount(l.unitPriceFen, q) };
-            }),
-          );
+          stepSelectedQty(1);
         } else if (e.key === '-') {
           e.preventDefault();
-          setCartLines((prev) =>
-            prev.map((l, idx) => {
-              if (idx !== selectedIdx || l.isWeighted || l.qtyMilli <= 1000) return l;
-              const q = l.qtyMilli - 1000;
-              return { ...l, qtyMilli: q, subtotalFen: calcLineAmount(l.unitPriceFen, q) };
-            }),
-          );
+          stepSelectedQty(-1);
+        } else if (e.key === '*') {
+          e.preventDefault();
+          if (selectedLineId) setQtyEditTargetId(selectedLineId);
+        } else if (e.key === '/') {
+          e.preventDefault();
+          if (selectedLineId) setPriceEditTargetId(selectedLineId);
         } else if (e.key === 'Delete') {
           e.preventDefault();
-          setCartLines((prev) => {
-            const next = prev.filter((_, idx) => idx !== selectedIdx);
-            setSelectedIdx(Math.min(selectedIdx, next.length - 1));
-            return next;
-          });
+          if (selectedLineId) void handleDeleteLineWithAuth(selectedLineId);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [session, hotkeys, anyModalOpen, cartLines.length, selectedIdx, openSearchWithKeyword]);
+  }, [
+    session,
+    hotkeys,
+    anyModalOpen,
+    scanInput,
+    lines.length,
+    selectedLineId,
+    openSearchWithKeyword,
+    moveSelection,
+    stepSelectedQty,
+    handleDeleteLineWithAuth,
+  ]);
 
   if (!session) return null;
 
   const isDark = businessSettings.posTheme === 'dark';
-  const totalPayableFen = cartLines.reduce((sum, l) => sum + l.subtotalFen, 0);
-  const totalPieceDisplay = cartLines.reduce(
-    (sum, l) => sum + (l.isWeighted ? 1 : Math.round(l.qtyMilli / 1000)),
-    0,
-  );
 
-  const handleSearchKeywordChange = async (val: string): Promise<void> => {
-    setSearchKeyword(val);
-    const res = await invokeIpc('product:fastSearch', { keyword: val, limit: 40 });
-    if (res.ok) {
-      setSearchResults(res.data.items);
-      setSearchHighlightIdx(0);
-      setSearchStats({
-        elapsedMs: res.data.elapsedMs,
-        totalSkus: res.data.totalIndexedSkus,
-      });
-    }
+  const handleReprintSubmit = async (): Promise<void> => {
+    const res = await invokeIpc('pos:reprintReceipt', {
+      orderNo: reprintOrderNo.trim() || undefined,
+    });
+    if (!res.ok) return showAppError(res.error);
+    setReprintModalOpen(false);
+    playBeepSuccess(businessSettings.enableSound);
+    setReceiptPreview({
+      title: `重打小票预览 — 单号 ${res.data.receipt.orderNo}`,
+      text: res.data.previewText,
+    });
   };
 
-  const handlePriceQueryExec = async (code: string): Promise<void> => {
-    if (!code.trim()) return;
-    const res = await invokeIpc('product:lookupBarcode', { barcode: code.trim() });
-    if (res.ok && res.data.hit) {
-      playBeepSuccess(businessSettings.enableSound);
-      setPriceQueryHit(res.data.hit);
-      setPriceQueryMs(res.data.elapsedMs);
-    } else {
-      playBeepError(businessSettings.enableSound);
-      setPriceQueryHit(null);
-      message.warning(`未查询到条码「${code}」对应的在售商品`);
-    }
-    setPriceQueryInput('');
-  };
-
-  const handleToggleTheme = async (): Promise<void> => {
-    const nextTheme = isDark ? 'light' : 'dark';
-    if (hasPermission(session.permissions, 'setting.business.manage', session.isOwner)) {
-      const res = await invokeIpc('setting:updateBusiness', {
-        ...businessSettings,
-        posTheme: nextTheme,
-      });
-      if (res.ok) updateBusinessState(res.data);
-    } else {
-      updateBusinessState({ ...businessSettings, posTheme: nextTheme });
-    }
-  };
-
-  const handleLock = async (): Promise<void> => {
-    const res = await invokeIpc('auth:lock');
-    if (res.ok) setLocked(true);
-  };
-
-  const handleLogout = async (): Promise<void> => {
-    await invokeIpc('auth:logout');
-    clearSession();
+  const handleSaveOpeningCash = async (): Promise<void> => {
+    const res = await invokeIpc('pos:openShift', {
+      openingCashFen: yuanToFen(openingCashYuan ?? 0),
+    });
+    if (!res.ok) return showAppError(res.error);
+    setActiveShift(res.data);
+    setShiftCashOpen(false);
+    message.success('本班次备用金已登记');
   };
 
   const executeOpenDrawer = async (grantToken?: string): Promise<void> => {
@@ -406,46 +540,20 @@ export const PosWorkspacePage: React.FC = () => {
       }
       return;
     }
-
     showAppError(res.error);
   };
 
-  const handleVerifyDiscount = async (): Promise<void> => {
-    const bp = foldToBp(targetFold);
-    const hasPerm = hasPermission(session.permissions, 'pos.discount', session.isOwner);
-    const withinLimit = canApplyDiscount(
-      session.employee.effectiveMaxDiscountBp,
-      bp,
-      session.isOwner,
-    );
-
-    if (hasPerm && withinLimit) {
-      playBeepSuccess(businessSettings.enableSound);
-      message.success(`权限校验通过：您的账号可直接执行 ${bpToFoldString(bp)}`);
-      setDiscountModalOpen(false);
-      return;
+  const handleToggleTheme = async (): Promise<void> => {
+    const nextTheme = isDark ? 'light' : 'dark';
+    if (hasPermission(session.permissions, 'setting.business.manage', session.isOwner)) {
+      const res = await invokeIpc('setting:updateBusiness', {
+        ...businessSettings,
+        posTheme: nextTheme,
+      });
+      if (res.ok) updateBusinessState(res.data);
+    } else {
+      updateBusinessState({ ...businessSettings, posTheme: nextTheme });
     }
-
-    playBeepError(businessSettings.enableSound);
-    const auth = await requestSupervisorAuth({
-      title: `整单打折 (${bpToFoldString(bp)})`,
-      requiredPermission: 'pos.discount',
-      requiredDiscountBp: bp,
-      defaultReason: `申请整单 ${bpToFoldString(bp)}`,
-    });
-    if (auth) {
-      message.success(
-        `已由「${auth.authorizerName}（${auth.roleName}）」现场授权放行 ${bpToFoldString(bp)}！`,
-      );
-      setDiscountModalOpen(false);
-    }
-  };
-
-  const handleTestPrint = async (): Promise<void> => {
-    const res = await invokeIpc('hardware:testPrint');
-    if (!res.ok) return showAppError(res.error);
-    playBeepSuccess(businessSettings.enableSound);
-    setReceiptPreview({ text: res.data.previewText, path: res.data.filePath });
   };
 
   const handleChangeOwnPwd = async (): Promise<void> => {
@@ -453,11 +561,11 @@ export const PosWorkspacePage: React.FC = () => {
       const vals = await pwdForm.validateFields();
       const res = await invokeIpc('auth:changeOwnPassword', vals);
       if (!res.ok) return showAppError(res.error);
-      message.success('密码修改成功，下次登录请使用新密码');
+      message.success('密码修改成功');
       setPwdModalOpen(false);
       pwdForm.resetFields();
     } catch {
-      // 忽略表单校验错误
+      // 忽略校验错误
     }
   };
 
@@ -472,6 +580,33 @@ export const PosWorkspacePage: React.FC = () => {
         color: 'var(--pos-text)',
       }}
     >
+      {/* 练习模式顶部强提醒横幅 */}
+      {isPractice && (
+        <div
+          style={{
+            background: '#f59e0b',
+            color: '#111827',
+            textAlign: 'center',
+            padding: '4px 12px',
+            fontWeight: 700,
+            fontSize: 13,
+          }}
+        >
+          <ExperimentOutlined /> 当前处于【练习 / 培训收银模式】：所有结账订单不计入营业报表、不扣减商品库存，小票自动标注“练习”水印！
+        </div>
+      )}
+
+      {/* 崩溃恢复横幅 */}
+      {restoredBanner && (
+        <Alert
+          banner
+          closable
+          type="info"
+          message="已自动为您恢复上次未结账的购物车商品！"
+          onClose={dismissRestoredBanner}
+        />
+      )}
+
       {/* 顶部状态栏 */}
       <header
         style={{
@@ -485,38 +620,67 @@ export const PosWorkspacePage: React.FC = () => {
           flexShrink: 0,
         }}
       >
-        <Space size={14}>
-          <span style={{ fontSize: 18, fontWeight: 700, letterSpacing: 0.5 }}>
-            {session.store.name}
-          </span>
+        <Space size={12}>
+          <span style={{ fontSize: 18, fontWeight: 700 }}>{session.store.name}</span>
           <Tag color="blue" style={{ margin: 0 }}>
-            机号 {session.terminal.code} · {session.terminal.name}
+            机号 {session.terminal.code}
           </Tag>
           <Tag color="cyan" style={{ margin: 0 }}>
-            收银员：{session.employee.name} ({session.employee.code} / {session.employee.roleName})
+            {session.employee.name} ({session.employee.code})
           </Tag>
+          {activeShift && (
+            <Tag
+              color="geekblue"
+              style={{ margin: 0, cursor: 'pointer' }}
+              onClick={() => {
+                setOpeningCashYuan(Number(fenToYuanString(activeShift.openingCashFen)));
+                setShiftCashOpen(true);
+              }}
+              title="点击登记或查看本班备用金"
+            >
+              本班 {activeShift.orderCount} 单 · 备用金 {fenToYuanString(activeShift.openingCashFen, true)}
+            </Tag>
+          )}
           <Badge
             status="success"
             text={
-              <span style={{ color: '#cbd5e1', fontSize: 13 }}>
-                打印机：{printerConfig.connectionType === 'simulator' ? '模拟就绪' : printerConfig.target} ({printerConfig.paperWidth}mm)
+              <span style={{ color: '#cbd5e1', fontSize: 12 }}>
+                {printerConfig.connectionType === 'simulator' ? '模拟打印' : printerConfig.target} ({printerConfig.paperWidth}mm)
               </span>
             }
           />
         </Space>
 
         <Space size={8}>
-          <span style={{ fontFamily: 'Consolas, monospace', fontSize: 15, marginRight: 6 }}>
+          <span style={{ fontFamily: 'Consolas, monospace', fontSize: 14 }}>
             {formatDateTime(nowMs)}
           </span>
+          {canPractice && (
+            <Switch
+              size="small"
+              checked={isPractice}
+              onChange={setPracticeMode}
+              checkedChildren="练习中"
+              unCheckedChildren="正式"
+            />
+          )}
           <Button size="small" ghost icon={<BulbOutlined />} onClick={handleToggleTheme}>
             {isDark ? '浅色' : '深色'}
           </Button>
           <Button size="small" ghost icon={<KeyOutlined />} onClick={() => setPwdModalOpen(true)}>
             改密
           </Button>
-          <Button size="small" ghost icon={<LockOutlined />} onClick={handleLock}>
-            锁屏 ({hotkeys.lockScreen})
+          <Button
+            size="small"
+            ghost
+            icon={<LockOutlined />}
+            onClick={() => {
+              invokeIpc('auth:lock').then((r) => {
+                if (r.ok) setLocked(true);
+              });
+            }}
+          >
+            锁屏
           </Button>
           {canEnterAdmin && (
             <Button
@@ -528,15 +692,22 @@ export const PosWorkspacePage: React.FC = () => {
               后台管理
             </Button>
           )}
-          <Button size="small" danger icon={<LogoutOutlined />} onClick={handleLogout}>
-            切换账号
+          <Button
+            size="small"
+            danger
+            icon={<LogoutOutlined />}
+            onClick={() => {
+              invokeIpc('auth:logout').then(() => clearSession());
+            }}
+          >
+            退出
           </Button>
         </Space>
       </header>
 
       {/* 主体横屏 60% / 40% 分栏 */}
       <main style={{ flex: 1, display: 'flex', gap: 12, padding: 12, minHeight: 0 }}>
-        {/* 左侧 60%：极速扫码录入栏 + 购物车商品行 */}
+        {/* 左侧 60%：扫码录入 + 购物车商品行 + 已享优惠明细 */}
         <section
           style={{
             flex: '0 0 60%',
@@ -548,12 +719,13 @@ export const PosWorkspacePage: React.FC = () => {
             overflow: 'hidden',
           }}
         >
+          {/* 顶部条码录入条 */}
           <div
             style={{
               padding: '10px 14px',
               borderBottom: '1px solid var(--pos-border)',
               display: 'flex',
-              gap: 10,
+              gap: 8,
               alignItems: 'center',
             }}
           >
@@ -564,53 +736,49 @@ export const PosWorkspacePage: React.FC = () => {
               value={scanInput}
               onChange={(e) => setScanInput(e.target.value)}
               onPressEnter={() => void handleBarcodeOrKeywordSubmit(scanInput)}
-              placeholder="请扫描条码（示例 6901939621257），或输入拼音首字母（如 kkkl）按回车"
+              placeholder="扫码枪扫码，或输入条码 / 拼音码 (kkkl) 按回车录入（按空格或 F12 结账）"
               style={{ fontSize: 16 }}
             />
             {lastLookupMs !== null && (
-              <Tag color="success" style={{ margin: 0, padding: '5px 8px' }}>
-                检索 {lastLookupMs} ms
+              <Tag color="success" style={{ margin: 0 }}>
+                {lastLookupMs}ms
               </Tag>
             )}
-            {cartLines.length > 0 && (
-              <Button
-                danger
-                icon={<DeleteOutlined />}
-                onClick={() => {
-                  setCartLines([]);
-                  setSelectedIdx(-1);
-                }}
-              >
+            <Button icon={<AppstoreAddOutlined />} onClick={() => setQuickPanelOpen(true)}>
+              无码/快捷
+            </Button>
+            {lines.length > 0 && (
+              <Button danger icon={<DeleteOutlined />} onClick={handleClearCartConfirm}>
                 清空
               </Button>
             )}
           </div>
 
-          {/* 表头 */}
+          {/* 购物车表头 */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: '48px 145px 1fr 85px 90px 85px 75px 100px',
-              padding: '10px 14px',
+              gridTemplateColumns: '44px 135px 1fr 80px 85px 85px 85px 95px',
+              padding: '9px 14px',
               fontWeight: 700,
-              fontSize: 14,
+              fontSize: 13,
               borderBottom: '2px solid var(--pos-border)',
               color: 'var(--pos-subtext)',
             }}
           >
             <span>序号</span>
             <span>条码</span>
-            <span>商品名称</span>
+            <span>品名</span>
             <span>规格</span>
             <span style={{ textAlign: 'right' }}>单价</span>
             <span style={{ textAlign: 'center' }}>数量</span>
-            <span style={{ textAlign: 'center' }}>单位</span>
+            <span style={{ textAlign: 'center' }}>优惠</span>
             <span style={{ textAlign: 'right' }}>小计</span>
           </div>
 
-          {/* 购物车列表主体 */}
+          {/* 购物车列表区 */}
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            {cartLines.length === 0 ? (
+            {calc.lines.length === 0 ? (
               <div
                 style={{
                   height: '100%',
@@ -618,32 +786,28 @@ export const PosWorkspacePage: React.FC = () => {
                   flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  padding: 24,
                   color: 'var(--pos-subtext)',
-                  textAlign: 'center',
                 }}
               >
-                <div style={{ fontSize: 19, fontWeight: 600, marginBottom: 8 }}>
-                  请使用扫码枪扫码，或在上方输入条码 / 拼音码（如 kkkl）回车
+                <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 6 }}>
+                  购物车为空，请扫码或按 {hotkeys.search} 搜索商品开始收银
                 </div>
-                <div style={{ maxWidth: 520, lineHeight: 1.7, fontSize: 14 }}>
-                  主进程高速商品内存索引已启用（支持普通码、一品多码、电子秤 13/18 位称重条码解析）。
-                  <br />
-                  也可按 <strong>{hotkeys.search}</strong> 打开商品搜索，或按{' '}
-                  <strong>{hotkeys.priceQuery}</strong> 单独查询商品价格与库存。
+                <div style={{ fontSize: 13 }}>
+                  支持扫码枪直扫 · 电子秤称重码 · 一品多码 · 未知条码现场快速建档 · 无码快捷面板
                 </div>
               </div>
             ) : (
-              cartLines.map((line, idx) => {
-                const selected = idx === selectedIdx;
+              calc.lines.map((line) => {
+                const selected = line.lineId === selectedLineId;
+                const totalRowSaved = line.lineDiscountFen + line.allocDiscountFen;
                 return (
                   <div
-                    key={line.lineKey}
-                    onClick={() => setSelectedIdx(idx)}
+                    key={line.lineId}
+                    onClick={() => selectLine(line.lineId)}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '48px 145px 1fr 85px 90px 85px 75px 100px',
-                      padding: '12px 14px',
+                      gridTemplateColumns: '44px 135px 1fr 80px 85px 85px 85px 95px',
+                      padding: '10px 14px',
                       fontSize: 15,
                       alignItems: 'center',
                       cursor: 'pointer',
@@ -652,34 +816,127 @@ export const PosWorkspacePage: React.FC = () => {
                       color: selected && isDark ? '#ffffff' : 'var(--pos-text)',
                     }}
                   >
-                    <span>{idx + 1}</span>
-                    <span style={{ fontFamily: 'Consolas, monospace', fontSize: 13 }}>
+                    <span>{line.lineNo}</span>
+                    <span style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>
                       {line.barcode}
                     </span>
-                    <span style={{ fontWeight: 600 }}>{line.name}</span>
-                    <span style={{ fontSize: 13 }}>{line.specText || '-'}</span>
+                    <span style={{ fontWeight: 600 }}>
+                      {line.isGift && <Tag color="magenta">赠</Tag>}
+                      {line.productName}
+                    </span>
+                    <span style={{ fontSize: 12 }}>{line.specText || '-'}</span>
                     <span style={{ textAlign: 'right' }}>
-                      {fenToYuanString(line.unitPriceFen, true)}
+                      {line.effectiveUnitPriceFen !== line.retailPriceFen && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            textDecoration: 'line-through',
+                            opacity: 0.65,
+                          }}
+                        >
+                          {fenToYuanString(line.retailPriceFen)}
+                        </div>
+                      )}
+                      {fenToYuanString(line.effectiveUnitPriceFen, true)}
                     </span>
                     <span style={{ textAlign: 'center', fontWeight: 700 }}>
-                      {milliToQtyString(line.qtyMilli, line.isWeighted)}
+                      {milliToQtyString(line.qtyMilli, line.itemType === 'weighted')}
+                      {line.unitName ? <small style={{ fontWeight: 400 }}> {line.unitName}</small> : ''}
                     </span>
-                    <span style={{ textAlign: 'center', fontSize: 13 }}>
-                      {line.unitName || '-'}
+                    <span style={{ textAlign: 'center', fontSize: 12 }}>
+                      {totalRowSaved > 0 ? (
+                        <Tag color="volcano" style={{ margin: 0 }}>
+                          -{fenToYuanString(totalRowSaved)}
+                        </Tag>
+                      ) : (
+                        '-'
+                      )}
                     </span>
                     <span style={{ textAlign: 'right', fontWeight: 700, color: '#dc2626' }}>
-                      {fenToYuanString(line.subtotalFen, true)}
+                      {fenToYuanString(line.finalAmountFen, true)}
                     </span>
                   </div>
                 );
               })
             )}
           </div>
+
+          {/* 选中商品行快捷触控操作栏 + 已享优惠明细条 */}
+          {selectedRawLine && (
+            <div
+              style={{
+                padding: '8px 14px',
+                borderTop: '1px solid var(--pos-border)',
+                background: isDark ? '#0f172a' : '#f8fafc',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+              }}
+            >
+              <Space size={6} wrap>
+                <Typography.Text strong style={{ color: 'var(--pos-text)', fontSize: 13 }}>
+                  当前行操作：
+                </Typography.Text>
+                {selectedRawLine.itemType !== 'weighted' && (
+                  <>
+                    <Button size="small" onClick={() => stepSelectedQty(-1)}>
+                      -1
+                    </Button>
+                    <Button size="small" onClick={() => stepSelectedQty(1)}>
+                      +1
+                    </Button>
+                  </>
+                )}
+                <Button
+                  size="small"
+                  icon={<EditOutlined />}
+                  onClick={() => setQtyEditTargetId(selectedRawLine.lineId)}
+                >
+                  数量 (*)
+                </Button>
+                <Button
+                  size="small"
+                  icon={<PercentageOutlined />}
+                  onClick={() => setPriceEditTargetId(selectedRawLine.lineId)}
+                >
+                  改价/打折 (/)
+                </Button>
+                <Button
+                  size="small"
+                  icon={<GiftOutlined />}
+                  type={selectedRawLine.isGift ? 'primary' : 'default'}
+                  onClick={() => void handleToggleGift(selectedRawLine.lineId)}
+                >
+                  {selectedRawLine.isGift ? '取消赠品' : '赠品'}
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  onClick={() => void handleDeleteLineWithAuth(selectedRawLine.lineId)}
+                >
+                  删行 (Del)
+                </Button>
+              </Space>
+
+              {calc.discounts.length > 0 && (
+                <Space size={4} wrap>
+                  {calc.discounts.map((d, i) => (
+                    <Tag color="green" key={i} style={{ margin: 0 }}>
+                      {d.name}: -{fenToYuanString(d.amountFen, true)}
+                    </Tag>
+                  ))}
+                </Space>
+              )}
+            </div>
+          )}
         </section>
 
-        {/* 右侧 40%：超大应收金额 + 会员卡面板 + 大尺寸触摸功能按钮 */}
+        {/* 右侧 40%：超大字号应收合计 + 会员卡面板 + 触摸屏大按钮阵列 */}
         <section style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-          {/* 顶部应收合计区（字号 >= 48px） */}
+          {/* 应收合计区（字号 >= 48px） */}
           <div
             style={{
               background: 'var(--pos-total-bg)',
@@ -696,47 +953,68 @@ export const PosWorkspacePage: React.FC = () => {
                 应收合计（元）
               </div>
               <div style={{ fontSize: 13, color: 'var(--pos-subtext)', marginTop: 6 }}>
-                共 <strong>{totalPieceDisplay}</strong> 件 · 已优惠 <strong>¥0.00</strong>
+                共 <strong>{calc.displayPieceCount}</strong> 件 · 原价{' '}
+                {fenToYuanString(calc.originalAmountFen, true)} · 已省{' '}
+                <strong style={{ color: '#16a34a' }}>
+                  {fenToYuanString(calc.totalSavedFen, true)}
+                </strong>
               </div>
             </div>
             <div
               style={{
                 fontSize: 54,
-                fontWeight: 800,
+                fontWeight: 900,
                 lineHeight: 1,
                 color: 'var(--pos-total-price)',
                 fontFamily: 'Consolas, "Microsoft YaHei", sans-serif',
               }}
             >
-              {fenToYuanString(totalPayableFen, true)}
+              {fenToYuanString(calc.payableAmountFen, true)}
             </div>
           </div>
 
-          {/* 中间会员信息区 */}
+          {/* 会员信息卡（点击或按 F2 绑定） */}
           <div
+            onClick={() => setMemberModalOpen(true)}
             style={{
               background: 'var(--pos-panel-bg)',
-              border: '1px solid var(--pos-border)',
+              border: member ? '2px solid #f59e0b' : '1px solid var(--pos-border)',
               borderRadius: 10,
               padding: '12px 16px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              cursor: 'pointer',
             }}
           >
             <Space size={10}>
-              <UserOutlined style={{ fontSize: 22, color: '#2563eb' }} />
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 15 }}>当前未关联会员</div>
-                <div style={{ fontSize: 12, color: 'var(--pos-subtext)' }}>
-                  按 {hotkeys.member} 输入手机号或扫会员卡（第 6 阶段接入积分储值）
+              <UserOutlined style={{ fontSize: 24, color: member ? '#d97706' : '#2563eb' }} />
+              {member ? (
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 15 }}>
+                    {member.name}{' '}
+                    <Tag color="gold">
+                      {member.levelName} · {bpToFoldString(member.discountBp)}
+                    </Tag>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--pos-subtext)' }}>
+                    卡号 {member.cardNo} · 积分 <strong>{member.points}</strong> · 储值{' '}
+                    <strong>{fenToYuanString(member.totalBalanceFen, true)}</strong>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 15 }}>点击或按 {hotkeys.member} 绑定会员</div>
+                  <div style={{ fontSize: 12, color: 'var(--pos-subtext)' }}>
+                    支持扫卡 / 手机号 / 手机后4位查询，也可现场注册新会员
+                  </div>
+                </div>
+              )}
             </Space>
-            <Tag>散客收银</Tag>
+            <Tag color={member ? 'gold' : 'default'}>{member ? '更换/解绑' : '散客'}</Tag>
           </div>
 
-          {/* 下方大按钮网格 */}
+          {/* 功能大按钮网格 */}
           <div
             style={{
               flex: 1,
@@ -763,29 +1041,54 @@ export const PosWorkspacePage: React.FC = () => {
               <button
                 type="button"
                 className="pos-touch-btn"
-                onClick={() => {
-                  setPriceQueryHit(null);
-                  setPriceQueryInput('');
-                  setPriceQueryOpen(true);
-                  setTimeout(() => priceQueryInputRef.current?.focus(), 60);
-                }}
+                disabled={lines.length === 0}
+                onClick={() => setSuspendOpen(true)}
               >
-                <span><BarcodeOutlined /> 价格查询</span>
-                <span className="pos-hotkey-badge">{hotkeys.priceQuery} · 仅查价</span>
+                <span><PauseCircleOutlined /> 挂单</span>
+                <span className="pos-hotkey-badge">{hotkeys.suspend}</span>
               </button>
 
-              <button type="button" className="pos-touch-btn" onClick={() => setHelpOpen(true)}>
-                <span><QuestionCircleOutlined /> 快捷键帮助</span>
-                <span className="pos-hotkey-badge">{hotkeys.help}</span>
+              <button
+                type="button"
+                className="pos-touch-btn"
+                onClick={() => setResumeOpen(true)}
+              >
+                <span>
+                  <PlayCircleOutlined /> 取单{' '}
+                  {suspendedCount > 0 && <Badge count={suspendedCount} style={{ marginLeft: 4 }} />}
+                </span>
+                <span className="pos-hotkey-badge">{hotkeys.resume}</span>
+              </button>
+
+              <button
+                type="button"
+                className="pos-touch-btn"
+                onClick={() => setQuickPanelOpen(true)}
+              >
+                <span><AppstoreAddOutlined /> 快捷/临时品</span>
+                <span className="pos-hotkey-badge">无码商品录入</span>
               </button>
 
               <button
                 type="button"
                 className="pos-touch-btn pos-touch-btn-warn"
-                onClick={() => setDiscountModalOpen(true)}
+                disabled={lines.length === 0}
+                onClick={() => setOrderAdjOpen(true)}
               >
-                <span><PercentageOutlined /> 整单折扣</span>
+                <span><PercentageOutlined /> 整单折/议价</span>
                 <span className="pos-hotkey-badge">{hotkeys.orderDiscount}</span>
+              </button>
+
+              <button
+                type="button"
+                className="pos-touch-btn"
+                onClick={() => {
+                  setReprintOrderNo('');
+                  setReprintModalOpen(true);
+                }}
+              >
+                <span><PrinterOutlined /> 重打小票</span>
+                <span className="pos-hotkey-badge">{hotkeys.reprint} · 带重打标识</span>
               </button>
 
               <button
@@ -797,14 +1100,35 @@ export const PosWorkspacePage: React.FC = () => {
                 <span className="pos-hotkey-badge">{hotkeys.openDrawer}</span>
               </button>
 
-              <button type="button" className="pos-touch-btn" onClick={handleTestPrint}>
-                <span><PrinterOutlined /> 打印测试小票</span>
-                <span className="pos-hotkey-badge">预览 {printerConfig.paperWidth}mm</span>
+              <button
+                type="button"
+                className="pos-touch-btn"
+                onClick={() => {
+                  setPriceQueryHit(null);
+                  setPriceQueryInput('');
+                  setPriceQueryOpen(true);
+                  setTimeout(() => priceQueryInputRef.current?.focus(), 60);
+                }}
+              >
+                <span><BarcodeOutlined /> 价格查询</span>
+                <span className="pos-hotkey-badge">{hotkeys.priceQuery}</span>
+              </button>
+
+              <button type="button" className="pos-touch-btn" onClick={() => setHelpOpen(true)}>
+                <span><QuestionCircleOutlined /> 快捷键帮助</span>
+                <span className="pos-hotkey-badge">{hotkeys.help}</span>
               </button>
             </div>
 
-            <button type="button" className="pos-touch-btn pos-touch-btn-primary" disabled>
-              <span>收款结账（第 3 阶段开放结账事务与打印） · {hotkeys.checkout} / 空格</span>
+            <button
+              type="button"
+              className="pos-touch-btn pos-touch-btn-primary"
+              disabled={lines.length === 0}
+              onClick={() => setCheckoutOpen(true)}
+            >
+              <span>
+                收 款 结 账 {lines.length > 0 ? fenToYuanString(calc.payableAmountFen, true) : ''}（{hotkeys.checkout} / 空格）
+              </span>
             </button>
           </div>
         </section>
@@ -818,7 +1142,7 @@ export const PosWorkspacePage: React.FC = () => {
           color: 'var(--pos-footer-text)',
           display: 'flex',
           alignItems: 'center',
-          gap: 18,
+          gap: 16,
           padding: '0 16px',
           fontSize: 12,
           overflowX: 'auto',
@@ -827,22 +1151,151 @@ export const PosWorkspacePage: React.FC = () => {
         }}
       >
         <span><strong>{hotkeys.help}</strong> 帮助</span>
-        <span><strong>{hotkeys.search}</strong> 商品搜索</span>
-        <span><strong>{hotkeys.priceQuery}</strong> 查价</span>
-        <span><strong>+/-</strong> 增减数量</span>
-        <span><strong>Delete</strong> 删行</span>
-        <span><strong>{hotkeys.orderDiscount}</strong> 整单折扣</span>
+        <span><strong>{hotkeys.member}</strong> 会员</span>
+        <span><strong>{hotkeys.search}</strong> 搜索</span>
+        <span><strong>{hotkeys.suspend}/{hotkeys.resume}</strong> 挂/取单</span>
+        <span><strong>*</strong> 改数量</span>
+        <span><strong>/</strong> 单品改价</span>
+        <span><strong>{hotkeys.orderDiscount}</strong> 整单折</span>
+        <span><strong>{hotkeys.reprint}</strong> 重打</span>
         <span><strong>{hotkeys.openDrawer}</strong> 开钱箱</span>
+        <span><strong>{hotkeys.priceQuery}</strong> 查价</span>
         <span><strong>{hotkeys.checkout}/空格</strong> 结账</span>
         <span><strong>{hotkeys.lockScreen}</strong> 锁屏</span>
       </footer>
 
-      {/* F3 商品极速模糊搜索弹窗（支持键盘 ↑ / ↓ 选行 + Enter 确认） */}
+      {/* 1. 核心结账收款弹窗 */}
+      <CheckoutModal
+        open={checkoutOpen}
+        cart={getSnapshot()}
+        calc={calc}
+        payMethods={payMethods}
+        defaultPayMethod={businessSettings.defaultPayMethod}
+        onClose={() => setCheckoutOpen(false)}
+        onCompleted={() => {
+          setCheckoutOpen(false);
+          clearCartAndNewId(false);
+          void initPosData();
+          setTimeout(() => scanInputRef.current?.focus(), 60);
+        }}
+      />
+
+      {/* 2. F2 会员绑定弹窗 */}
+      <MemberBindModal
+        open={memberModalOpen}
+        currentMember={member}
+        onSelect={setMember}
+        onClose={() => setMemberModalOpen(false)}
+      />
+
+      {/* 3. 快捷无码面板 & 临时商品弹窗 */}
+      <QuickPanelModal
+        open={quickPanelOpen}
+        groups={quickGroups}
+        onPickSkuBarcode={(bc) => void handleBarcodeOrKeywordSubmit(bc)}
+        onAddTemp={(name, priceFen, qtyMilli) => {
+          playBeepSuccess(businessSettings.enableSound);
+          addTempProduct({ name, priceFen, qtyMilli });
+        }}
+        onClose={() => setQuickPanelOpen(false)}
+      />
+
+      {/* 4. 未知条码现场快速建档弹窗 */}
+      <UnknownBarcodeModal
+        barcode={unknownBarcode}
+        onCreated={(hit) => {
+          playBeepSuccess(businessSettings.enableSound);
+          handleAddHitWithStockHint(hit);
+        }}
+        onClose={() => setUnknownBarcode(null)}
+      />
+
+      {/* 5. 数量修改 / 单品改价 / 整单调价弹窗 */}
+      <QtyEditModal
+        line={lines.find((l) => l.lineId === qtyEditTargetId) ?? null}
+        onConfirm={(qtyMilli) => {
+          if (qtyEditTargetId) updateLineQty(qtyEditTargetId, qtyMilli);
+        }}
+        onClose={() => setQtyEditTargetId(null)}
+      />
+
+      <LinePriceAdjustModal
+        line={lines.find((l) => l.lineId === priceEditTargetId) ?? null}
+        onApply={(patch) => {
+          if (priceEditTargetId) applyLineManualPrice(priceEditTargetId, patch);
+        }}
+        onClose={() => setPriceEditTargetId(null)}
+      />
+
+      <OrderAdjustModal
+        open={orderAdjOpen}
+        currentSubtotalFen={calc.lines.reduce((s, l) => s + l.subtotalAfterLineDiscountFen, 0)}
+        currentAdj={orderAdjustment}
+        onApply={setOrderAdjustment}
+        onClose={() => setOrderAdjOpen(false)}
+      />
+
+      {/* 6. F4 挂单 & F5 取单弹窗 */}
+      <SuspendInputModal
+        open={suspendOpen}
+        cart={getSnapshot()}
+        onSuspended={() => {
+          clearCartAndNewId(false);
+          setSuspendedCount(suspendedCount + 1);
+        }}
+        onClose={() => setSuspendOpen(false)}
+      />
+
+      <ResumeListModal
+        open={resumeOpen}
+        warnMinutes={businessSettings.suspendWarnMinutes}
+        hasActiveCart={lines.length > 0}
+        onResumed={(snapshot, remaining) => {
+          loadSnapshot(snapshot);
+          setSuspendedCount(remaining);
+        }}
+        onCountChange={setSuspendedCount}
+        onClose={() => setResumeOpen(false)}
+      />
+
+      {/* 7. F8 重打小票弹窗 */}
+      <Modal
+        open={reprintModalOpen}
+        title="重打销售小票 (F8)"
+        okText="立即重打 (Enter)"
+        onOk={() => void handleReprintSubmit()}
+        onCancel={() => setReprintModalOpen(false)}
+        width={440}
+      >
+        <Typography.Paragraph type="secondary">
+          留空直接回车将重打本台收银机的<strong>上一笔订单</strong>；也可扫描或输入指定订单号重打（小票自动标注「重打小票」字样）。
+        </Typography.Paragraph>
+        <Input
+          autoFocus
+          size="large"
+          value={reprintOrderNo}
+          onChange={(e) => setReprintOrderNo(e.target.value)}
+          onPressEnter={() => void handleReprintSubmit()}
+          placeholder="留空重打上一单，或输入 15 位订单号"
+        />
+      </Modal>
+
+      <Modal
+        open={Boolean(receiptPreview)}
+        title={receiptPreview?.title ?? '小票预览'}
+        onCancel={() => setReceiptPreview(null)}
+        footer={<Button type="primary" onClick={() => setReceiptPreview(null)}>关闭 (Esc)</Button>}
+        width={520}
+      >
+        {receiptPreview && <pre className="receipt-preview-box">{receiptPreview.text}</pre>}
+      </Modal>
+
+      {/* 8. F3 商品极速搜索弹窗 */}
       <Modal
         open={searchModalOpen}
         title={
           <Space>
-            <span>商品检索（内存索引共 {searchStats.totalSkus} 个在售 SKU）</span>
+            <span>商品检索（内存索引共 {searchStats.totalSkus} 个 SKU）</span>
             <Tag color="green">耗时 {searchStats.elapsedMs} ms</Tag>
           </Space>
         }
@@ -860,7 +1313,20 @@ export const PosWorkspacePage: React.FC = () => {
           prefix={<SearchOutlined />}
           placeholder="输入条码尾号 / 拼音首字母（如 kkkl） / 商品名称实时检索"
           value={searchKeyword}
-          onChange={(e) => void handleSearchKeywordChange(e.target.value)}
+          onChange={(e) => {
+            const v = e.target.value;
+            setSearchKeyword(v);
+            invokeIpc('product:fastSearch', { keyword: v, limit: 40 }).then((r) => {
+              if (r.ok) {
+                setSearchResults(r.data.items);
+                setSearchHighlightIdx(0);
+                setSearchStats({
+                  elapsedMs: r.data.elapsedMs,
+                  totalSkus: r.data.totalIndexedSkus,
+                });
+              }
+            });
+          }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
@@ -871,7 +1337,7 @@ export const PosWorkspacePage: React.FC = () => {
             } else if (e.key === 'Enter' && searchResults[searchHighlightIdx]) {
               e.preventDefault();
               playBeepSuccess(businessSettings.enableSound);
-              appendHitToCart(searchResults[searchHighlightIdx]);
+              handleAddHitWithStockHint(searchResults[searchHighlightIdx]);
               setSearchModalOpen(false);
             }
           }}
@@ -887,7 +1353,7 @@ export const PosWorkspacePage: React.FC = () => {
           onRow={(record, index) => ({
             onClick: () => {
               playBeepSuccess(businessSettings.enableSound);
-              appendHitToCart(record);
+              handleAddHitWithStockHint(record);
               setSearchModalOpen(false);
             },
             style: {
@@ -918,7 +1384,7 @@ export const PosWorkspacePage: React.FC = () => {
         />
       </Modal>
 
-      {/* F11 价格查询弹窗（仅查价，不加入购物车） */}
+      {/* 9. F11 查价弹窗 */}
       <Modal
         open={priceQueryOpen}
         title="商品价格与库存快速查询（不加入购物车）"
@@ -933,7 +1399,21 @@ export const PosWorkspacePage: React.FC = () => {
           placeholder="请扫描商品条码查看价格"
           value={priceQueryInput}
           onChange={(e) => setPriceQueryInput(e.target.value)}
-          onSearch={(v) => void handlePriceQueryExec(v)}
+          onSearch={(v) => {
+            if (!v.trim()) return;
+            invokeIpc('product:lookupBarcode', { barcode: v.trim() }).then((r) => {
+              if (r.ok && r.data.hit) {
+                playBeepSuccess(businessSettings.enableSound);
+                setPriceQueryHit(r.data.hit);
+                setPriceQueryMs(r.data.elapsedMs);
+              } else {
+                playBeepError(businessSettings.enableSound);
+                setPriceQueryHit(null);
+                message.warning(`未查询到条码「${v}」对应的商品`);
+              }
+              setPriceQueryInput('');
+            });
+          }}
           style={{ marginBottom: 16 }}
         />
         {priceQueryHit && (
@@ -956,7 +1436,7 @@ export const PosWorkspacePage: React.FC = () => {
             <Descriptions.Item label="规格 / 单位">
               {priceQueryHit.specText || '-'} / {priceQueryHit.unitName || '-'}
             </Descriptions.Item>
-            <Descriptions.Item label="当前账面库存">
+            <Descriptions.Item label="当前库存">
               {milliToQtyString(
                 priceQueryHit.currentStockQty,
                 priceQueryHit.productType === 'weighted',
@@ -966,7 +1446,39 @@ export const PosWorkspacePage: React.FC = () => {
         )}
       </Modal>
 
-      {/* F1 快捷键速查 */}
+      {/* 10. 本班备用金登记弹窗 */}
+      <Modal
+        open={shiftCashOpen}
+        title={`当前班次信息 — ${activeShift?.shiftNo ?? ''}`}
+        okText="保存备用金"
+        onOk={() => void handleSaveOpeningCash()}
+        onCancel={() => setShiftCashOpen(false)}
+        width={420}
+      >
+        {activeShift && (
+          <>
+            <Descriptions bordered size="small" column={1} style={{ marginBottom: 14 }}>
+              <Descriptions.Item label="开班时间">{formatDateTime(activeShift.startAt)}</Descriptions.Item>
+              <Descriptions.Item label="本班已完成单数">{activeShift.orderCount} 单</Descriptions.Item>
+              <Descriptions.Item label="本班累计收款">
+                {fenToYuanString(activeShift.salesAmountFen, true)}
+              </Descriptions.Item>
+            </Descriptions>
+            <InputNumber
+              size="large"
+              min={0}
+              precision={2}
+              disabled={activeShift.orderCount > 0}
+              value={openingCashYuan}
+              onChange={(v) => setOpeningCashYuan(v ?? 0)}
+              addonBefore="本班钱箱备用金 ¥"
+              style={{ width: '100%' }}
+            />
+          </>
+        )}
+      </Modal>
+
+      {/* 11. F1 帮助、F9 开钱箱、修改密码弹窗 */}
       <Modal
         open={helpOpen}
         title="收银员键盘快捷键速查表"
@@ -978,37 +1490,30 @@ export const PosWorkspacePage: React.FC = () => {
           <Descriptions.Item label="Enter">确认 / 添加商品</Descriptions.Item>
           <Descriptions.Item label="+ / -">当前行数量加 / 减 1</Descriptions.Item>
           <Descriptions.Item label="*">修改商品数量</Descriptions.Item>
-          <Descriptions.Item label="/">单品改价</Descriptions.Item>
+          <Descriptions.Item label="/">单品改价 / 折扣</Descriptions.Item>
           <Descriptions.Item label="Delete">删除当前商品行</Descriptions.Item>
           <Descriptions.Item label="↑ / ↓">上下选择购物车行</Descriptions.Item>
           <Descriptions.Item label={hotkeys.help}>打开帮助</Descriptions.Item>
           <Descriptions.Item label={hotkeys.member}>会员查询/新增</Descriptions.Item>
           <Descriptions.Item label={hotkeys.search}>商品模糊搜索</Descriptions.Item>
           <Descriptions.Item label={`${hotkeys.suspend} / ${hotkeys.resume}`}>挂单 / 取单</Descriptions.Item>
-          <Descriptions.Item label={hotkeys.orderDiscount}>整单折扣</Descriptions.Item>
-          <Descriptions.Item label={hotkeys.refund}>退货退款</Descriptions.Item>
+          <Descriptions.Item label={hotkeys.orderDiscount}>整单折扣/议价</Descriptions.Item>
           <Descriptions.Item label={hotkeys.reprint}>重打小票</Descriptions.Item>
           <Descriptions.Item label={hotkeys.openDrawer}>手动弹开钱箱</Descriptions.Item>
-          <Descriptions.Item label={hotkeys.shift}>交接班</Descriptions.Item>
           <Descriptions.Item label={hotkeys.priceQuery}>价格查询</Descriptions.Item>
           <Descriptions.Item label={`${hotkeys.checkout} / 空格`}>收款结账</Descriptions.Item>
           <Descriptions.Item label={hotkeys.lockScreen}>一键锁屏</Descriptions.Item>
         </Descriptions>
       </Modal>
 
-      {/* F9 手动开钱箱 */}
       <Modal
         open={drawerModalOpen}
         title="手动弹开钱箱"
         okText="弹开钱箱 (Enter)"
-        cancelText="取消 (Esc)"
         confirmLoading={drawerLoading}
-        onOk={() => executeOpenDrawer()}
+        onOk={() => void executeOpenDrawer()}
         onCancel={() => setDrawerModalOpen(false)}
       >
-        <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-          敏感操作保护：所有手动开钱箱行为均会记录操作人与原因；若当前账号无直接开钱箱权限，确认后将自动弹出「店长单次授权」。
-        </Typography.Paragraph>
         <Select
           size="large"
           style={{ width: '100%' }}
@@ -1022,79 +1527,19 @@ export const PosWorkspacePage: React.FC = () => {
         />
       </Modal>
 
-      {/* F6 整单折扣权限校验 */}
-      <Modal
-        open={discountModalOpen}
-        title="整单折扣权限与店长授权验证"
-        okText="执行折扣校验 (Enter)"
-        cancelText="取消 (Esc)"
-        onOk={handleVerifyDiscount}
-        onCancel={() => setDiscountModalOpen(false)}
-      >
-        <Typography.Paragraph>
-          您当前账号（<strong>{session.employee.roleName}</strong>）的最大折扣额度为：
-          <Tag color="blue" style={{ marginLeft: 6 }}>
-            {bpToFoldString(session.employee.effectiveMaxDiscountBp)}
-          </Tag>
-        </Typography.Paragraph>
-        <Space align="center">
-          <span>目标折扣（折）：</span>
-          <InputNumber
-            size="large"
-            min={0}
-            max={10}
-            step={0.5}
-            precision={1}
-            value={targetFold}
-            onChange={(v) => setTargetFold(v ?? 9.5)}
-          />
-          <Tag color="orange">{bpToFoldString(foldToBp(targetFold))}</Tag>
-        </Space>
-      </Modal>
-
-      {/* 测试小票模拟输出预览 */}
-      <Modal
-        open={Boolean(receiptPreview)}
-        title="热敏小票模拟打印预览"
-        onCancel={() => setReceiptPreview(null)}
-        footer={<Button type="primary" onClick={() => setReceiptPreview(null)}>关闭预览</Button>}
-        width={520}
-      >
-        {receiptPreview && (
-          <>
-            <pre className="receipt-preview-box">{receiptPreview.text}</pre>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              预览文件已保存至：{receiptPreview.path}
-            </Typography.Text>
-          </>
-        )}
-      </Modal>
-
-      {/* 修改本人登录密码 */}
       <Modal
         open={pwdModalOpen}
         title="修改本人登录密码"
         okText="保存新密码"
-        onOk={handleChangeOwnPwd}
+        onOk={() => void handleChangeOwnPwd()}
         onCancel={() => setPwdModalOpen(false)}
         destroyOnClose
       >
         <Form form={pwdForm} layout="vertical">
-          <Form.Item
-            name="oldPassword"
-            label="原密码"
-            rules={[{ required: true, message: '请输入原密码' }]}
-          >
+          <Form.Item name="oldPassword" label="原密码" rules={[{ required: true }]}>
             <Input.Password size="large" />
           </Form.Item>
-          <Form.Item
-            name="newPassword"
-            label="新密码（至少 4 位）"
-            rules={[
-              { required: true, message: '请输入新密码' },
-              { min: 4, message: '新密码至少 4 位' },
-            ]}
-          >
+          <Form.Item name="newPassword" label="新密码（至少 4 位）" rules={[{ required: true }, { min: 4 }]}>
             <Input.Password size="large" />
           </Form.Item>
         </Form>
@@ -1102,3 +1547,4 @@ export const PosWorkspacePage: React.FC = () => {
     </div>
   );
 };
+

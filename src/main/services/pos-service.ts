@@ -1,0 +1,1013 @@
+/**
+ * 收银前台核心业务与结账原子事务 Service
+ *
+ * 严格遵循需求第 3 节全局业务规则：
+ * - 结账全流程（订单 + 明细 + 支付 + 优惠分摊 + 库存扣减与流水 + 会员积分 + 班次累加 + 日汇总）在一个同步数据库事务中完成，任何一步异常整体回滚；
+ * - 组合商品自动拆解扣减子商品库存，拆零商品自动按换算比扣减基础单品库存；
+ * - cartId 幂等键防止重复提交生成两笔订单；
+ * - 打印与钱箱脉冲在事务 COMMIT 成功后异步入队，打印异常不影响已落库订单。
+ */
+
+import { and, eq, sql } from 'drizzle-orm';
+import { AppError } from '@shared/errors';
+import { divRound, milliToQtyString } from '@shared/money';
+import { calculateCart, validatePaymentsAndCalcChange } from '@shared/pricing/cart-calculator';
+import type {
+  ActiveShiftDTO,
+  CartMemberSnapshot,
+  CartSnapshot,
+  CheckoutResultDTO,
+  PayMethodDTO,
+  QuickPanelGroupDTO,
+  SalesReceiptDTO,
+  SuspendedOrderDTO,
+} from '@shared/types/pos';
+import type { PosSkuHitDTO } from '@shared/types/product';
+import { computeBizDate, formatSalesOrderNo, getShanghaiParts } from '@shared/utils/biz-date';
+import type {
+  OpenShiftInput,
+  PosQuickCreateMemberInput,
+  PosQuickCreateProductInput,
+  PosRecordAuditInput,
+  PosSearchMemberInput,
+  ReprintReceiptInput,
+  SubmitCheckoutInput,
+  SuspendCartInput,
+} from '@shared/validation/pos-schemas';
+import { sessionManager } from '../app/session-manager';
+import { DbContext, getDbContext, runInTransaction } from '../db/client';
+import { AuditRepository } from '../db/repositories/audit-repo';
+import { CatalogRepository } from '../db/repositories/catalog-repo';
+import { PosRepository } from '../db/repositories/pos-repo';
+import { ProductRepository } from '../db/repositories/product-repo';
+import { SettingRepository } from '../db/repositories/setting-repo';
+import * as schema from '../db/schema';
+import { toPinyinInitials } from '../db/seed';
+import { receiptPrintQueue } from '../hardware/printer/receipt-printer-service';
+import { productIndexCache } from './product-index-cache';
+
+interface StockDeductUnit {
+  targetSkuId: number;
+  deductQtyMilli: number;
+  displayName: string;
+  isWeighted: boolean;
+}
+
+export class PosService {
+  constructor(private readonly ctx: DbContext = getDbContext()) {}
+
+  /** 收银台初始化加载：支付方式、快捷商品面板、当班状态、未完成崩溃恢复购物车、挂单计数 */
+  getInitData(): {
+    payMethods: PayMethodDTO[];
+    quickGroups: QuickPanelGroupDTO[];
+    activeShift: ActiveShiftDTO | null;
+    restoredCart: CartSnapshot | null;
+    suspendedCount: number;
+  } {
+    const { session } = sessionManager.requirePermission('pos.access');
+    const posRepo = new PosRepository(this.ctx.db);
+    const settingRepo = new SettingRepository(this.ctx.db);
+    const bizSettings = settingRepo.getBusinessSettings();
+    const bizDate = computeBizDate(Date.now(), bizSettings.bizDayCutoff);
+
+    // 若当前终端尚无开启中的班次，自动为当班收银员开启班次
+    const activeShift = posRepo.ensureOrOpenShift({
+      terminalId: session.terminal.id,
+      cashierId: session.employee.id,
+      bizDate,
+    });
+
+    return {
+      payMethods: posRepo.listEnabledPayMethods(false),
+      quickGroups: posRepo.listQuickPanelGroups(),
+      activeShift,
+      restoredCart: posRepo.getCurrentCart(session.terminal.id),
+      suspendedCount: posRepo.countSuspendedOrders(session.terminal.id),
+    };
+  }
+
+  /** 登记/修改本班备用金 */
+  openShift(input: OpenShiftInput): ActiveShiftDTO {
+    const { session } = sessionManager.requirePermission('pos.access');
+    const posRepo = new PosRepository(this.ctx.db);
+    const settingRepo = new SettingRepository(this.ctx.db);
+    const bizDate = computeBizDate(Date.now(), settingRepo.getBusinessSettings().bizDayCutoff);
+
+    return posRepo.ensureOrOpenShift({
+      terminalId: session.terminal.id,
+      cashierId: session.employee.id,
+      bizDate,
+      openingCashFen: input.openingCashFen,
+    });
+  }
+
+  /** 实时防崩溃保存当前购物车 */
+  saveCurrentCart(cart: CartSnapshot): { saved: true } {
+    const session = sessionManager.requireActiveSession();
+    const posRepo = new PosRepository(this.ctx.db);
+    posRepo.saveCurrentCart(session.terminal.id, session.employee.id, cart);
+    return { saved: true };
+  }
+
+  clearCurrentCart(): { cleared: true } {
+    const session = sessionManager.requireActiveSession();
+    const posRepo = new PosRepository(this.ctx.db);
+    posRepo.clearCurrentCart(session.terminal.id);
+    return { cleared: true };
+  }
+
+  // ==================== 挂单 / 取单 ====================
+
+  suspendCart(input: SuspendCartInput): SuspendedOrderDTO {
+    const { session } = sessionManager.requirePermission('pos.suspend');
+    if (input.cart.lines.length === 0) {
+      throw new AppError({
+        code: 'VALIDATION_ERROR',
+        message: '空购物车无法挂单',
+      });
+    }
+
+    const settingRepo = new SettingRepository(this.ctx.db);
+    const calc = calculateCart(
+      input.cart.lines,
+      input.cart.member,
+      input.cart.orderAdjustment,
+      { roundingMode: settingRepo.getBusinessSettings().roundingMode },
+    );
+
+    return runInTransaction(
+      (txCtx) => {
+        const posRepo = new PosRepository(txCtx.db);
+        return posRepo.createSuspendedOrder({
+          terminalId: session.terminal.id,
+          cashierId: session.employee.id,
+          totalQty: calc.totalQtyMilli,
+          amountFen: calc.payableAmountFen,
+          remark: input.remark,
+          cart: input.cart,
+        });
+      },
+      { ctx: this.ctx },
+    );
+  }
+
+  listSuspended(): SuspendedOrderDTO[] {
+    const { session } = sessionManager.requirePermission('pos.suspend');
+    const posRepo = new PosRepository(this.ctx.db);
+    return posRepo.listSuspendedOrders(session.terminal.id);
+  }
+
+  resumeSuspended(id: string): CartSnapshot {
+    const { session } = sessionManager.requirePermission('pos.suspend');
+    return runInTransaction(
+      (txCtx) => {
+        const posRepo = new PosRepository(txCtx.db);
+        const cart = posRepo.resumeSuspendedOrder(id, session.terminal.id);
+        if (!cart) {
+          throw new AppError({
+            code: 'NOT_FOUND',
+            message: '该挂单不存在或已被取回',
+          });
+        }
+        posRepo.saveCurrentCart(session.terminal.id, session.employee.id, cart);
+        return cart;
+      },
+      { ctx: this.ctx },
+    );
+  }
+
+  cancelSuspended(id: string): { cancelled: true } {
+    const { session } = sessionManager.requirePermission('pos.suspend');
+    const posRepo = new PosRepository(this.ctx.db);
+    const auditRepo = new AuditRepository(this.ctx.db);
+    posRepo.cancelSuspendedOrder(id, session.terminal.id);
+    auditRepo.insert({
+      action: 'pos.cancel_suspended',
+      module: 'pos',
+      targetType: 'suspended_order',
+      targetId: id,
+      operatorId: session.employee.id,
+      terminalId: session.terminal.id,
+    });
+    return { cancelled: true };
+  }
+
+  // ==================== 收银台现场快速建档 ====================
+
+  quickCreateProduct(input: PosQuickCreateProductInput): PosSkuHitDTO {
+    const { session, authorizerId } = sessionManager.requirePermission(
+      'pos.quick_create_product',
+      input.grantToken,
+    );
+
+    runInTransaction(
+      (txCtx) => {
+        const prodRepo = new ProductRepository(txCtx.db);
+        const catRepo = new CatalogRepository(txCtx.db);
+        const settingRepo = new SettingRepository(txCtx.db);
+        const auditRepo = new AuditRepository(txCtx.db);
+
+        if (prodRepo.barcodeExists(input.barcode)) {
+          throw new AppError({
+            code: 'DUPLICATE_RECORD',
+            message: `条码「${input.barcode}」已存在，无需重复建档`,
+          });
+        }
+
+        const unitDto = catRepo.saveUnit(
+          undefined,
+          input.unitName || (input.isWeighted ? '千克' : '个'),
+        );
+
+        let code = '';
+        if (input.isWeighted && /^\d{4,6}$/.test(input.barcode)) {
+          code = input.barcode;
+        } else {
+          for (let i = 0; i < 1000; i++) {
+            const seq = catRepo.nextSequence('SEQ_PRODUCT_CODE', 51);
+            const candidate = `P${String(seq).padStart(5, '0')}`;
+            if (!prodRepo.productCodeExists(candidate)) {
+              code = candidate;
+              break;
+            }
+          }
+        }
+
+        const bizDate = computeBizDate(Date.now(), settingRepo.getBusinessSettings().bizDayCutoff);
+        const productId = prodRepo.saveProduct({
+          input: {
+            code,
+            name: input.name,
+            shortName: input.name.slice(0, 14),
+            pinyin: toPinyinInitials(input.name),
+            categoryId: null,
+            brandId: null,
+            unitId: unitDto.id,
+            supplierId: null,
+            productType: input.isWeighted ? 'weighted' : 'normal',
+            specMode: 'single',
+            specDef: [],
+            allowDiscount: true,
+            earnPoints: true,
+            shelfLifeDays: null,
+            origin: '',
+            imagePath: '',
+            status: 1,
+            remark: '收银台现场快速建档',
+            priceChangeReason: '收银台现场建档定价',
+            skus: [
+              {
+                skuCode: `${code}-01`,
+                specText: '',
+                specValues: null,
+                barcodes: [input.barcode],
+                retailPrice: input.retailPriceFen,
+                memberPrice: null,
+                wholesalePrice: null,
+                refPurchasePrice: null,
+                stockBaseSkuId: null,
+                stockRatio: 1,
+                minStock: null,
+                maxStock: null,
+                initStockQty: 0,
+                isDefault: true,
+                status: 1,
+              },
+            ],
+            comboItems: [],
+          },
+          resolvedCode: code,
+          resolvedPinyin: toPinyinInitials(input.name),
+          operatorId: session.employee.id,
+          canEditCost: false,
+          bizDate,
+        });
+
+        auditRepo.insert({
+          action: 'pos.quick_create_product',
+          module: 'pos',
+          targetType: 'product',
+          targetId: productId,
+          afterValue: {
+            barcode: input.barcode,
+            name: input.name,
+            retailPriceFen: input.retailPriceFen,
+          },
+          reason: '收银台扫码未命中现场快速建档',
+          operatorId: session.employee.id,
+          authorizerId,
+          terminalId: session.terminal.id,
+        });
+      },
+      { ctx: this.ctx },
+    );
+
+    productIndexCache.rebuild(this.ctx);
+    const lookup = productIndexCache.lookupBarcode(input.barcode, this.ctx);
+    if (!lookup.hit) {
+      throw new AppError({
+        code: 'INTERNAL_ERROR',
+        message: '快速建档成功但索引读取失败，请重新扫码',
+      });
+    }
+    return lookup.hit;
+  }
+
+  // ==================== 收银台会员快速查询与新增 ====================
+
+  searchMember(input: PosSearchMemberInput): CartMemberSnapshot[] {
+    sessionManager.requirePermission('member.view');
+    const posRepo = new PosRepository(this.ctx.db);
+    return posRepo.searchMembersForPos(input.keyword);
+  }
+
+  quickCreateMember(input: PosQuickCreateMemberInput): CartMemberSnapshot {
+    const { session } = sessionManager.requirePermission('member.create');
+
+    return runInTransaction(
+      (txCtx) => {
+        const existing = txCtx.db
+          .select()
+          .from(schema.member)
+          .where(eq(schema.member.phone, input.phone))
+          .get();
+        if (existing) {
+          throw new AppError({
+            code: 'DUPLICATE_RECORD',
+            message: `手机号「${input.phone}」已注册会员（卡号：${existing.cardNo}）`,
+            suggestion: '请直接搜索该手机号绑定会员。',
+          });
+        }
+
+        const posRepo = new PosRepository(txCtx.db);
+        const auditRepo = new AuditRepository(txCtx.db);
+        const created = posRepo.quickCreateMember(input.phone, input.name, session.employee.id);
+
+        auditRepo.insert({
+          action: 'member.pos_quick_create',
+          module: 'member',
+          targetType: 'member',
+          targetId: created.id,
+          afterValue: created,
+          operatorId: session.employee.id,
+          terminalId: session.terminal.id,
+        });
+
+        return created;
+      },
+      { ctx: this.ctx },
+    );
+  }
+
+  // ==================== 收银台敏感动作审计记录 ====================
+
+  recordPosAudit(input: PosRecordAuditInput): { recorded: true; authorizerId: number | null } {
+    const { session, authorizerId } = sessionManager.requirePermission(
+      input.action,
+      input.grantToken,
+    );
+    const auditRepo = new AuditRepository(this.ctx.db);
+    auditRepo.insert({
+      action: input.action,
+      module: 'pos',
+      targetType: 'cart',
+      targetId: input.targetId ?? session.terminal.code,
+      beforeValue: input.beforeValue,
+      afterValue: input.afterValue,
+      reason: input.reason,
+      operatorId: session.employee.id,
+      authorizerId,
+      terminalId: session.terminal.id,
+    });
+    return { recorded: true, authorizerId };
+  }
+
+  // ==================== 核心结账原子事务 ====================
+
+  submitCheckout(input: SubmitCheckoutInput): CheckoutResultDTO {
+    const { session } = sessionManager.requirePermission('pos.checkout');
+    if (input.cart.lines.length === 0) {
+      throw new AppError({
+        code: 'VALIDATION_ERROR',
+        message: '购物车为空，无法结账',
+      });
+    }
+
+    const settingRepoOuter = new SettingRepository(this.ctx.db);
+    const printerConfig = settingRepoOuter.getPrinterConfig(0);
+
+    // 在单一同步数据库事务中完成全部落库操作（fullSync = true 断电保护）
+    const txResult = runInTransaction(
+      (txCtx) => {
+        const posRepo = new PosRepository(txCtx.db);
+        const catRepo = new CatalogRepository(txCtx.db);
+        const settingRepo = new SettingRepository(txCtx.db);
+        const auditRepo = new AuditRepository(txCtx.db);
+
+        // 1. 幂等防重复提交检查：若该 cartId 已经生成过订单，直接返回已有结果
+        const dupOrder = txCtx.db
+          .select()
+          .from(schema.salesOrder)
+          .where(eq(schema.salesOrder.id, input.cart.cartId))
+          .get();
+        if (dupOrder) {
+          const existingReceipt = posRepo.buildSalesReceiptByOrder({ orderId: dupOrder.id }, false)!;
+          return {
+            orderRow: dupOrder,
+            receipt: existingReceipt,
+            hasCash: false,
+            alreadyExisted: true,
+          };
+        }
+
+        const now = Date.now();
+        const bizSettings = settingRepo.getBusinessSettings();
+        const bizDate = computeBizDate(now, bizSettings.bizDayCutoff);
+        const shanghaiParts = getShanghaiParts(now);
+
+        // 2. 检查当前营业日是否已日结锁定
+        const settled = txCtx.db
+          .select()
+          .from(schema.dailySettlement)
+          .where(eq(schema.dailySettlement.bizDate, bizDate))
+          .get();
+        if (settled) {
+          throw new AppError({
+            code: 'BUSINESS_RULE_VIOLATION',
+            message: `营业日 ${bizDate} 已完成日结锁定，禁止新增该日单据`,
+            suggestion: '请检查系统时间或营业日跨天切换设置。',
+          });
+        }
+
+        // 3. 主进程复算整单金额与优惠分摊，绝不信任客户端传来的汇总数字
+        const calc = calculateCart(
+          input.cart.lines,
+          input.cart.member,
+          input.cart.orderAdjustment,
+          { roundingMode: bizSettings.roundingMode },
+        );
+
+        if (calc.payableAmountFen !== input.expectedPayableFen) {
+          throw new AppError({
+            code: 'BUSINESS_RULE_VIOLATION',
+            message: '订单应收金额发生变化，请重新确认结账金额',
+          });
+        }
+
+        const methodDefs = posRepo.listEnabledPayMethods(false);
+        const payPlan = validatePaymentsAndCalcChange(
+          calc.payableAmountFen,
+          input.payments,
+          methodDefs,
+        );
+
+        // 4. 确保存在活跃班次
+        const shiftRow = posRepo.ensureOrOpenShift({
+          terminalId: session.terminal.id,
+          cashierId: session.employee.id,
+          bizDate,
+        });
+
+        // 5. 生成标准 15 位本机唯一订单号
+        const seqKey = `SO:${session.terminal.code}:${bizDate}`;
+        const orderSeq = catRepo.nextSequence(seqKey, 1);
+        const orderNo = formatSalesOrderNo(session.terminal.code, bizDate, orderSeq);
+        const orderId = input.cart.cartId;
+        const isPractice = input.cart.isPractice;
+
+        // 6. 预先计算每行的库存扣减计划与移动加权平均成本（练习模式不扣库存）
+        const lineCosts: Array<{ unitCost: number; costAmount: number }> = [];
+        const pendingLedgerEntries: Array<{
+          skuId: number;
+          lineIndex: number;
+          deductQty: number;
+          qtyAfter: number;
+          costChange: number;
+          costAfter: number;
+        }> = [];
+
+        if (!isPractice) {
+          for (let idx = 0; idx < calc.lines.length; idx++) {
+            const line = calc.lines[idx]!;
+            if (!line.skuId || line.itemType === 'temp' || line.itemType === 'service') {
+              lineCosts.push({ unitCost: 0, costAmount: 0 });
+              continue;
+            }
+
+            const deductUnits: StockDeductUnit[] = [];
+
+            if (line.itemType === 'combo') {
+              const comboChildren = txCtx.db
+                .select({
+                  ci: schema.productComboItem,
+                  childName: schema.product.name,
+                  childType: schema.product.productType,
+                })
+                .from(schema.productComboItem)
+                .innerJoin(
+                  schema.productSku,
+                  eq(schema.productComboItem.childSkuId, schema.productSku.id),
+                )
+                .innerJoin(schema.product, eq(schema.productSku.productId, schema.product.id))
+                .where(eq(schema.productComboItem.comboSkuId, line.skuId))
+                .all();
+
+              for (const child of comboChildren) {
+                const totalChildQty = divRound(child.ci.qty * line.qtyMilli, 1000);
+                deductUnits.push({
+                  targetSkuId: child.ci.childSkuId,
+                  deductQtyMilli: totalChildQty,
+                  displayName: child.childName,
+                  isWeighted: child.childType === 'weighted',
+                });
+              }
+            } else {
+              const skuRow = txCtx.db
+                .select()
+                .from(schema.productSku)
+                .where(eq(schema.productSku.id, line.skuId))
+                .get();
+
+              if (skuRow && skuRow.stockBaseSkuId) {
+                // 整箱拆零商品：按换算比扣减基础单品 SKU 库存
+                deductUnits.push({
+                  targetSkuId: skuRow.stockBaseSkuId,
+                  deductQtyMilli: line.qtyMilli * skuRow.stockRatio,
+                  displayName: line.productName,
+                  isWeighted: false,
+                });
+              } else {
+                deductUnits.push({
+                  targetSkuId: line.skuId,
+                  deductQtyMilli: line.qtyMilli,
+                  displayName: line.productName,
+                  isWeighted: line.itemType === 'weighted',
+                });
+              }
+            }
+
+            let lineTotalCost = 0;
+
+            for (const unit of deductUnits) {
+              const invRow = txCtx.db
+                .select()
+                .from(schema.inventory)
+                .where(eq(schema.inventory.skuId, unit.targetSkuId))
+                .get();
+
+              if (invRow?.frozen === 1) {
+                throw new AppError({
+                  code: 'BUSINESS_RULE_VIOLATION',
+                  message: `商品「${unit.displayName}」正在盘点冻结中，暂时无法销售`,
+                  suggestion: '请先完成或取消该商品的库存盘点单。',
+                });
+              }
+
+              const currentQty = invRow?.qty ?? 0;
+              const currentCostAmt = invRow?.costAmount ?? 0;
+
+              if (!bizSettings.allowNegativeStock && currentQty < unit.deductQtyMilli) {
+                throw new AppError({
+                  code: 'BUSINESS_RULE_VIOLATION',
+                  message: `商品「${unit.displayName}」库存不足（剩余 ${milliToQtyString(currentQty, unit.isWeighted)}）`,
+                  suggestion: '系统当前设置为禁止负库存销售，请先入库或在业务参数中开启负库存销售。',
+                });
+              }
+
+              let outCost = 0;
+              if (currentQty > 0 && currentCostAmt > 0) {
+                // 恰好全部售罄时直接取完剩余成本消除四舍五入尾差
+                outCost =
+                  unit.deductQtyMilli === currentQty
+                    ? currentCostAmt
+                    : divRound(currentCostAmt * unit.deductQtyMilli, currentQty);
+              } else {
+                const refSku = txCtx.db
+                  .select({ refPurchasePrice: schema.productSku.refPurchasePrice })
+                  .from(schema.productSku)
+                  .where(eq(schema.productSku.id, unit.targetSkuId))
+                  .get();
+                outCost = divRound((refSku?.refPurchasePrice ?? 0) * unit.deductQtyMilli, 1000);
+              }
+
+              const qtyAfter = currentQty - unit.deductQtyMilli;
+              const costAfter = currentCostAmt - outCost;
+
+              txCtx.db
+                .insert(schema.inventory)
+                .values({
+                  skuId: unit.targetSkuId,
+                  qty: qtyAfter,
+                  costAmount: costAfter,
+                  frozen: 0,
+                  lastOutAt: now,
+                  updatedAt: now,
+                })
+                .onConflictDoUpdate({
+                  target: schema.inventory.skuId,
+                  set: {
+                    qty: qtyAfter,
+                    costAmount: costAfter,
+                    lastOutAt: now,
+                    updatedAt: now,
+                  },
+                })
+                .run();
+
+              pendingLedgerEntries.push({
+                skuId: unit.targetSkuId,
+                lineIndex: idx,
+                deductQty: unit.deductQtyMilli,
+                qtyAfter,
+                costChange: -outCost,
+                costAfter,
+              });
+
+              lineTotalCost += outCost;
+            }
+
+            const unitCost =
+              line.qtyMilli > 0 ? divRound(lineTotalCost * 1000, line.qtyMilli) : 0;
+            lineCosts.push({ unitCost, costAmount: lineTotalCost });
+          }
+        } else {
+          for (let i = 0; i < calc.lines.length; i++) {
+            lineCosts.push({ unitCost: 0, costAmount: 0 });
+          }
+        }
+
+        const totalOrderCostFen = lineCosts.reduce((s, c) => s + c.costAmount, 0);
+
+        // 7. 计算本单会员应得积分（按参与积分商品的实际成交金额计算）
+        let pointsEarned = 0;
+        if (!isPractice && input.cart.member && bizSettings.pointsPerFen > 0) {
+          const earnableFen = calc.lines
+            .filter((l) => l.earnPoints && !l.isGift)
+            .reduce((s, l) => s + l.finalAmountFen, 0);
+          const adjustedEarnable = Math.max(0, earnableFen - Math.max(0, calc.roundingAmountFen));
+          pointsEarned = Math.floor(adjustedEarnable / bizSettings.pointsPerFen);
+        }
+
+        // 8. 写入销售订单主表 sales_order
+        const authorizerId = input.cart.orderAdjustment.authorizerId ?? null;
+        txCtx.db
+          .insert(schema.salesOrder)
+          .values({
+            id: orderId,
+            orderNo,
+            terminalId: session.terminal.id,
+            shiftId: shiftRow.id,
+            cashierId: session.employee.id,
+            memberId: input.cart.member?.id ?? null,
+            memberSnapshot: input.cart.member ? JSON.stringify(input.cart.member) : null,
+            bizDate,
+            saleHour: shanghaiParts.hour,
+            status: 'completed',
+            isPractice: isPractice ? 1 : 0,
+            lineCount: calc.lineCount,
+            totalQty: calc.totalQtyMilli,
+            originalAmount: calc.originalAmountFen,
+            promoDiscount: 0,
+            memberDiscount: calc.memberDiscountFen,
+            manualDiscount: calc.manualDiscountFen,
+            couponDiscount: 0,
+            roundingAmount: calc.roundingAmountFen,
+            payableAmount: calc.payableAmountFen,
+            paidAmount: payPlan.paidTotalTenderedFen,
+            changeAmount: payPlan.changeAmountFen,
+            costAmount: totalOrderCostFen,
+            refundedAmount: 0,
+            pointsEarned,
+            authorizerId,
+            printCount: printerConfig.autoPrint && printerConfig.copies > 0 ? 1 : 0,
+            source: 'local',
+            remark: input.cart.remark,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+
+        // 9. 写入订单明细行 sales_order_item 并拿到每行自增主键写库存流水
+        const insertedLineIds: number[] = [];
+        for (let idx = 0; idx < calc.lines.length; idx++) {
+          const l = calc.lines[idx]!;
+          const lc = lineCosts[idx]!;
+
+          const insertedItem = txCtx.db
+            .insert(schema.salesOrderItem)
+            .values({
+              orderId,
+              lineNo: l.lineNo,
+              bizDate,
+              skuId: l.skuId,
+              productId: l.productId,
+              categoryId: l.categoryId,
+              brandId: l.brandId,
+              barcode: l.barcode,
+              productName: l.productName,
+              specText: l.specText,
+              unitName: l.unitName,
+              itemType: l.isGift ? 'gift' : l.itemType,
+              qty: l.qtyMilli,
+              retailPrice: l.retailPriceFen,
+              salePrice: l.effectiveUnitPriceFen,
+              originalAmount: l.originalAmountFen,
+              lineDiscount: l.lineDiscountFen,
+              allocDiscount: l.allocDiscountFen,
+              amount: l.finalAmountFen,
+              unitCost: lc.unitCost,
+              costAmount: lc.costAmount,
+              isGift: l.isGift ? 1 : 0,
+              earnPoints: l.earnPoints ? 1 : 0,
+              priceChangedBy: l.priceChangedBy,
+              refundedQty: 0,
+              refundedAmount: 0,
+            })
+            .returning({ id: schema.salesOrderItem.id })
+            .get();
+
+          insertedLineIds.push(insertedItem.id);
+        }
+
+        // 10. 写入库存变动台账流水 inventory_ledger
+        for (const le of pendingLedgerEntries) {
+          txCtx.db
+            .insert(schema.inventoryLedger)
+            .values({
+              skuId: le.skuId,
+              bizType: 'sale',
+              bizId: orderId,
+              bizNo: orderNo,
+              bizLineId: insertedLineIds[le.lineIndex] ?? null,
+              qtyChange: -le.deductQty,
+              qtyAfter: le.qtyAfter,
+              costChange: le.costChange,
+              costAmountAfter: le.costAfter,
+              bizDate,
+              terminalId: session.terminal.id,
+              operatorId: session.employee.id,
+              remark: '前台零售出库',
+              createdAt: now,
+            })
+            .run();
+        }
+
+        // 11. 写入支付明细 sales_payment
+        let cashNetIncome = 0;
+        for (const p of payPlan.items) {
+          if (p.payMethod === 'cash') {
+            cashNetIncome += p.amountFen;
+          }
+          txCtx.db
+            .insert(schema.salesPayment)
+            .values({
+              orderId,
+              payMethod: p.payMethod,
+              amount: p.amountFen,
+              tenderedAmount: p.tenderedAmountFen,
+              refNo: p.refNo,
+              memberId: input.cart.member?.id ?? null,
+              bizDate,
+              createdAt: now,
+            })
+            .run();
+        }
+
+        // 12. 写入优惠明细与整单优惠分摊表
+        for (const d of calc.discounts) {
+          const insertedDisc = txCtx.db
+            .insert(schema.salesOrderDiscount)
+            .values({
+              orderId,
+              sourceType: d.sourceType,
+              promotionId: null,
+              name: d.name,
+              amount: d.amountFen,
+            })
+            .returning({ id: schema.salesOrderDiscount.id })
+            .get();
+
+          if (d.sourceType === 'manual_order') {
+            for (const l of calc.lines) {
+              if (l.allocDiscountFen > 0) {
+                txCtx.db
+                  .insert(schema.salesOrderDiscountAlloc)
+                  .values({
+                    discountId: insertedDisc.id,
+                    orderId,
+                    lineNo: l.lineNo,
+                    amount: l.allocDiscountFen,
+                  })
+                  .run();
+              }
+            }
+          }
+        }
+
+        // 13. 非练习模式下：更新会员积分/消费统计、当班汇总与按日商品销售汇总表
+        if (!isPractice) {
+          if (input.cart.member) {
+            const mRow = txCtx.db
+              .select()
+              .from(schema.member)
+              .where(eq(schema.member.id, input.cart.member.id))
+              .get();
+            if (mRow) {
+              const pointsAfter = mRow.points + pointsEarned;
+              txCtx.db
+                .update(schema.member)
+                .set({
+                  points: pointsAfter,
+                  totalSpent: mRow.totalSpent + calc.payableAmountFen,
+                  totalOrders: mRow.totalOrders + 1,
+                  lastVisitAt: now,
+                  updatedAt: now,
+                })
+                .where(eq(schema.member.id, mRow.id))
+                .run();
+
+              if (pointsEarned > 0) {
+                txCtx.db
+                  .insert(schema.memberPointsLedger)
+                  .values({
+                    memberId: mRow.id,
+                    bizType: 'earn',
+                    bizId: orderId,
+                    bizNo: orderNo,
+                    pointsChange: pointsEarned,
+                    pointsAfter,
+                    remark: `消费得积分（单号 ${orderNo}）`,
+                    operatorId: session.employee.id,
+                    createdAt: now,
+                  })
+                  .run();
+              }
+            }
+          }
+
+          // 更新当前班次累计订单数与收款金额
+          txCtx.db
+            .update(schema.shift)
+            .set({
+              orderCount: sql`${schema.shift.orderCount} + 1`,
+              salesAmount: sql`${schema.shift.salesAmount} + ${calc.payableAmountFen}`,
+              cashIncome: sql`${schema.shift.cashIncome} + ${cashNetIncome}`,
+              updatedAt: now,
+            })
+            .where(eq(schema.shift.id, shiftRow.id))
+            .run();
+
+          // 增量更新 daily_sales_summary 按日商品汇总
+          const seenSkuInOrder = new Set<number>();
+          for (let idx = 0; idx < calc.lines.length; idx++) {
+            const l = calc.lines[idx]!;
+            const lc = lineCosts[idx]!;
+            const summarySkuId = l.skuId ?? 0;
+            const incOrderCnt = seenSkuInOrder.has(summarySkuId) ? 0 : 1;
+            seenSkuInOrder.add(summarySkuId);
+            const lineDiscTotal = l.lineDiscountFen + l.allocDiscountFen;
+
+            txCtx.db
+              .insert(schema.dailySalesSummary)
+              .values({
+                bizDate,
+                skuId: summarySkuId,
+                categoryId: l.categoryId,
+                brandId: l.brandId,
+                saleQty: l.qtyMilli,
+                saleAmount: l.finalAmountFen,
+                saleCost: lc.costAmount,
+                discountAmount: lineDiscTotal,
+                refundQty: 0,
+                refundAmount: 0,
+                refundCost: 0,
+                orderCount: incOrderCnt,
+              })
+              .onConflictDoUpdate({
+                target: [schema.dailySalesSummary.bizDate, schema.dailySalesSummary.skuId],
+                set: {
+                  saleQty: sql`${schema.dailySalesSummary.saleQty} + ${l.qtyMilli}`,
+                  saleAmount: sql`${schema.dailySalesSummary.saleAmount} + ${l.finalAmountFen}`,
+                  saleCost: sql`${schema.dailySalesSummary.saleCost} + ${lc.costAmount}`,
+                  discountAmount: sql`${schema.dailySalesSummary.discountAmount} + ${lineDiscTotal}`,
+                  orderCount: sql`${schema.dailySalesSummary.orderCount} + ${incOrderCnt}`,
+                },
+              })
+              .run();
+          }
+        }
+
+        // 14. 若含手工改价、折扣或赠品，写入审计日志
+        if (calc.manualDiscountFen > 0 || calc.lines.some((l) => l.isGift || l.manualUnitPriceFen !== null)) {
+          auditRepo.insert({
+            action: 'pos.checkout_with_manual_discount',
+            module: 'pos',
+            targetType: 'sales_order',
+            targetId: orderNo,
+            afterValue: {
+              originalAmountFen: calc.originalAmountFen,
+              manualDiscountFen: calc.manualDiscountFen,
+              payableAmountFen: calc.payableAmountFen,
+            },
+            reason: input.cart.orderAdjustment.reason || '收银结账含改价/折扣/赠品',
+            operatorId: session.employee.id,
+            authorizerId,
+            terminalId: session.terminal.id,
+          });
+        }
+
+        // 15. 清空当前购物车持久化表
+        posRepo.clearCurrentCart(session.terminal.id);
+
+        const savedOrder = txCtx.db
+          .select()
+          .from(schema.salesOrder)
+          .where(eq(schema.salesOrder.id, orderId))
+          .get()!;
+
+        const receipt = posRepo.buildSalesReceiptByOrder({ orderId }, false)!;
+        return {
+          orderRow: savedOrder,
+          receipt,
+          hasCash: payPlan.hasCash,
+          alreadyExisted: false,
+        };
+      },
+      { ctx: this.ctx, fullSync: true },
+    );
+
+    // 事务已安全提交！刷新内存商品库存快照并异步入队小票打印与钱箱脉冲
+    if (!txResult.alreadyExisted) {
+      productIndexCache.rebuild(this.ctx);
+    }
+
+    const shouldOpenDrawer =
+      !txResult.alreadyExisted && txResult.hasCash && printerConfig.openDrawerOnCash;
+
+    const printEnqueued = txResult.alreadyExisted
+      ? { previewText: '', queued: false }
+      : receiptPrintQueue.enqueueReceipt({
+          receipt: txResult.receipt,
+          printerConfig,
+          openDrawer: shouldOpenDrawer,
+          operatorId: session.employee.id,
+        });
+
+    return {
+      orderId: txResult.orderRow.id,
+      orderNo: txResult.orderRow.orderNo,
+      payableAmountFen: txResult.orderRow.payableAmount,
+      paidAmountFen: txResult.orderRow.paidAmount,
+      changeAmountFen: txResult.orderRow.changeAmount,
+      pointsEarned: txResult.orderRow.pointsEarned,
+      drawerOpened: shouldOpenDrawer,
+      printStatus: printEnqueued.queued ? 'queued' : 'skipped',
+      printPreviewText: printEnqueued.previewText,
+      receipt: txResult.receipt,
+    };
+  }
+
+  // ==================== 重打小票 (F8) ====================
+
+  async reprintReceipt(
+    input: ReprintReceiptInput,
+  ): Promise<{ previewText: string; receipt: SalesReceiptDTO }> {
+    const { session } = sessionManager.requirePermission('pos.reprint');
+    const posRepo = new PosRepository(this.ctx.db);
+    const settingRepo = new SettingRepository(this.ctx.db);
+
+    const receipt = input.orderNo?.trim()
+      ? posRepo.buildSalesReceiptByOrder({ orderNo: input.orderNo.trim() }, true)
+      : posRepo.buildSalesReceiptByOrder({ latestOnTerminalId: session.terminal.id }, true);
+
+    if (!receipt) {
+      throw new AppError({
+        code: 'NOT_FOUND',
+        message: input.orderNo ? `未找到订单号「${input.orderNo}」` : '本台收银机暂无历史订单可重打',
+      });
+    }
+
+    // 递增订单重打计数
+    this.ctx.db
+      .update(schema.salesOrder)
+      .set({
+        printCount: sql`${schema.salesOrder.printCount} + 1`,
+        updatedAt: Date.now(),
+      })
+      .where(and(eq(schema.salesOrder.id, receipt.orderId)))
+      .run();
+
+    const printerConfig = settingRepo.getPrinterConfig(0);
+    const printed = await receiptPrintQueue.printImmediately({
+      receipt,
+      printerConfig,
+      openDrawer: false, // 重打小票不弹钱箱
+      operatorId: session.employee.id,
+    });
+
+    return {
+      previewText: printed.previewText,
+      receipt,
+    };
+  }
+}
