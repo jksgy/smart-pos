@@ -56,6 +56,32 @@ import type {
   ShiftRecordListItemDTO,
 } from './types/refund-shift';
 import type {
+  InventoryLedgerItemDTO,
+  InventoryOverviewItemDTO,
+  InventorySummaryBannerDTO,
+  PurchaseOrderDTO,
+  StockAdjustDTO,
+  StockAlertDigestDTO,
+  StocktakeDTO,
+  SupplierLedgerItemDTO,
+  SupplierPaymentDTO,
+} from './types/inventory';
+import type {
+  ApproveStocktakeInput,
+  CreateStocktakeInput,
+  CreateSupplierPaymentInput,
+  QueryInventoryInput,
+  QueryInventoryLedgerInput,
+  QueryPurchaseOrdersInput,
+  QueryStockAdjustsInput,
+  QueryStocktakesInput,
+  QuerySupplierLedgerInput,
+  RecordStocktakeScanInput,
+  SavePurchaseOrderInput,
+  SaveStockAdjustInput,
+  SetStocktakeItemCountInput,
+} from './validation/inventory-schemas';
+import type {
   OpenShiftInput,
   PosQuickCreateMemberInput,
   PosQuickCreateProductInput,
@@ -239,6 +265,47 @@ export interface IpcContractMap {
   'order:querySales': { req: QueryBizDocsInput; res: PaginatedResult<SalesOrderListItemDTO> };
   'order:queryRefunds': { req: QueryBizDocsInput; res: PaginatedResult<RefundOrderListItemDTO> };
   'shift:queryHistory': { req: QueryBizDocsInput; res: PaginatedResult<ShiftRecordListItemDTO> };
+
+  // ==================== 第 5 阶段：库存、采购入库/退货、供应商往来、盘点、报损报溢与预警 ====================
+  'stock:queryInventory': {
+    req: QueryInventoryInput;
+    res: PaginatedResult<InventoryOverviewItemDTO> & { summary: InventorySummaryBannerDTO };
+  };
+  'stock:alertDigest': { req: void; res: StockAlertDigestDTO };
+  'stock:queryLedger': {
+    req: QueryInventoryLedgerInput;
+    res: PaginatedResult<InventoryLedgerItemDTO>;
+  };
+
+  'purchase:query': { req: QueryPurchaseOrdersInput; res: PaginatedResult<PurchaseOrderDTO> };
+  'purchase:detail': { req: { id: string }; res: PurchaseOrderDTO };
+  'purchase:save': { req: SavePurchaseOrderInput; res: PurchaseOrderDTO };
+  'purchase:approve': { req: { id: string }; res: PurchaseOrderDTO };
+  'purchase:void': { req: { id: string }; res: { voided: true } };
+
+  'supplierLedger:queryLedger': {
+    req: QuerySupplierLedgerInput;
+    res: PaginatedResult<SupplierLedgerItemDTO>;
+  };
+  'supplierLedger:queryPayments': {
+    req: QuerySupplierLedgerInput;
+    res: PaginatedResult<SupplierPaymentDTO>;
+  };
+  'supplierLedger:createPayment': { req: CreateSupplierPaymentInput; res: SupplierPaymentDTO };
+
+  'stocktake:query': { req: QueryStocktakesInput; res: PaginatedResult<StocktakeDTO> };
+  'stocktake:detail': { req: { id: string }; res: StocktakeDTO };
+  'stocktake:create': { req: CreateStocktakeInput; res: StocktakeDTO };
+  'stocktake:recordScan': { req: RecordStocktakeScanInput; res: StocktakeDTO };
+  'stocktake:setItemCount': { req: SetStocktakeItemCountInput; res: StocktakeDTO };
+  'stocktake:approve': { req: ApproveStocktakeInput; res: StocktakeDTO };
+  'stocktake:void': { req: { id: string }; res: { voided: true } };
+
+  'stockAdjust:query': { req: QueryStockAdjustsInput; res: PaginatedResult<StockAdjustDTO> };
+  'stockAdjust:detail': { req: { id: string }; res: StockAdjustDTO };
+  'stockAdjust:save': { req: SaveStockAdjustInput; res: StockAdjustDTO };
+  'stockAdjust:approve': { req: { id: string }; res: StockAdjustDTO };
+  'stockAdjust:void': { req: { id: string }; res: { voided: true } };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -329,6 +396,29 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'order:querySales',
   'order:queryRefunds',
   'shift:queryHistory',
+  'stock:queryInventory',
+  'stock:alertDigest',
+  'stock:queryLedger',
+  'purchase:query',
+  'purchase:detail',
+  'purchase:save',
+  'purchase:approve',
+  'purchase:void',
+  'supplierLedger:queryLedger',
+  'supplierLedger:queryPayments',
+  'supplierLedger:createPayment',
+  'stocktake:query',
+  'stocktake:detail',
+  'stocktake:create',
+  'stocktake:recordScan',
+  'stocktake:setItemCount',
+  'stocktake:approve',
+  'stocktake:void',
+  'stockAdjust:query',
+  'stockAdjust:detail',
+  'stockAdjust:save',
+  'stockAdjust:approve',
+  'stockAdjust:void',
 ] as const;
 
 export interface PosBridgeApi {

@@ -43,6 +43,21 @@ import {
   submitShiftHandoverSchema,
 } from '@shared/validation/refund-shift-schemas';
 import {
+  approveStocktakeSchema,
+  createStocktakeSchema,
+  createSupplierPaymentSchema,
+  queryInventoryLedgerSchema,
+  queryInventorySchema,
+  queryPurchaseOrdersSchema,
+  queryStockAdjustsSchema,
+  queryStocktakesSchema,
+  querySupplierLedgerSchema,
+  recordStocktakeScanSchema,
+  savePurchaseOrderSchema,
+  saveStockAdjustSchema,
+  setStocktakeItemCountSchema,
+} from '@shared/validation/inventory-schemas';
+import {
   changeOwnPasswordSchema,
   clearDemoDataSchema,
   createEmployeeSchema,
@@ -67,10 +82,13 @@ import { EmployeeService } from '../services/employee-service';
 import { PosService } from '../services/pos-service';
 import { ProductExcelService } from '../services/product-excel-service';
 import { ProductService } from '../services/product-service';
+import { PurchaseService } from '../services/purchase-service';
 import { RefundService } from '../services/refund-service';
 import { SettingService } from '../services/setting-service';
 import { SetupService } from '../services/setup-service';
 import { ShiftService } from '../services/shift-service';
+import { StockQueryService } from '../services/stock-query-service';
+import { StocktakeAndAdjustService } from '../services/stocktake-adjust-service';
 import { registerIpc } from './router';
 
 export function registerAllIpcHandlers(logFilePath: string): void {
@@ -527,5 +545,98 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('shift:queryHistory', queryBizDocsSchema, (input) => {
     return new ShiftService().queryShiftHistory(input);
+  });
+
+  // ==================== 9. 第 5 阶段：库存查询、采购入库/退货、供应商往来、盘点、报损与预警 ====================
+  registerIpc('stock:queryInventory', queryInventorySchema, (input) => {
+    return new StockQueryService().queryInventory(input);
+  });
+
+  registerIpc('stock:alertDigest', null, () => {
+    return new StockQueryService().getAlertDigest();
+  });
+
+  registerIpc('stock:queryLedger', queryInventoryLedgerSchema, (input) => {
+    return new StockQueryService().queryInventoryLedger(input);
+  });
+
+  registerIpc('purchase:query', queryPurchaseOrdersSchema, (input) => {
+    return new PurchaseService().queryPurchaseOrders(input);
+  });
+
+  registerIpc('purchase:detail', z.object({ id: z.string().min(1) }), (input) => {
+    return new PurchaseService().getPurchaseOrderDetail(input.id);
+  });
+
+  registerIpc('purchase:save', savePurchaseOrderSchema, (input) => {
+    return new PurchaseService().savePurchaseOrder(input);
+  });
+
+  registerIpc('purchase:approve', z.object({ id: z.string().min(1) }), (input) => {
+    return new PurchaseService().approvePurchaseOrder(input.id);
+  });
+
+  registerIpc('purchase:void', z.object({ id: z.string().min(1) }), (input) => {
+    return new PurchaseService().voidPurchaseOrder(input.id);
+  });
+
+  registerIpc('supplierLedger:queryLedger', querySupplierLedgerSchema, (input) => {
+    return new PurchaseService().querySupplierLedger(input);
+  });
+
+  registerIpc('supplierLedger:queryPayments', querySupplierLedgerSchema, (input) => {
+    return new PurchaseService().querySupplierPayments(input);
+  });
+
+  registerIpc('supplierLedger:createPayment', createSupplierPaymentSchema, (input) => {
+    return new PurchaseService().createSupplierPayment(input);
+  });
+
+  registerIpc('stocktake:query', queryStocktakesSchema, (input) => {
+    return new StocktakeAndAdjustService().queryStocktakes(input);
+  });
+
+  registerIpc('stocktake:detail', z.object({ id: z.string().min(1) }), (input) => {
+    return new StocktakeAndAdjustService().getStocktakeDetail(input.id);
+  });
+
+  registerIpc('stocktake:create', createStocktakeSchema, (input) => {
+    return new StocktakeAndAdjustService().createStocktake(input);
+  });
+
+  registerIpc('stocktake:recordScan', recordStocktakeScanSchema, (input) => {
+    return new StocktakeAndAdjustService().recordStocktakeScan(input);
+  });
+
+  registerIpc('stocktake:setItemCount', setStocktakeItemCountSchema, (input) => {
+    return new StocktakeAndAdjustService().setStocktakeItemCount(input);
+  });
+
+  registerIpc('stocktake:approve', approveStocktakeSchema, (input) => {
+    return new StocktakeAndAdjustService().approveStocktake(input);
+  });
+
+  registerIpc('stocktake:void', z.object({ id: z.string().min(1) }), (input) => {
+    return new StocktakeAndAdjustService().voidStocktake(input.id);
+  });
+
+  registerIpc('stockAdjust:query', queryStockAdjustsSchema, (input) => {
+    return new StocktakeAndAdjustService().queryStockAdjusts(input);
+  });
+
+  registerIpc('stockAdjust:detail', z.object({ id: z.string().min(1) }), (input) => {
+    return new StocktakeAndAdjustService().getStockAdjustDetail(input.id);
+  });
+
+  registerIpc('stockAdjust:save', saveStockAdjustSchema, (input) => {
+    return new StocktakeAndAdjustService().saveStockAdjust(input);
+  });
+
+  registerIpc('stockAdjust:approve', z.object({ id: z.string().min(1) }), (input) => {
+    return new StocktakeAndAdjustService().approveStockAdjust(input.id);
+  });
+
+  registerIpc('stockAdjust:void', z.object({ id: z.string().min(1) }), (input) => {
+    return new StocktakeAndAdjustService().voidStockAdjust(input.id);
   });
 }

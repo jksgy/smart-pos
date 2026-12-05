@@ -2,15 +2,18 @@
  * 后台管理中心经典布局：左侧按权限过滤菜单 + 顶部面包屑与收银台一键切换 + 主内容区
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Badge,
   Breadcrumb,
   Button,
   Card,
   Empty,
   Layout,
   Menu,
+  Modal,
   Space,
+  Table,
   Tag,
   Typography,
 } from 'antd';
@@ -31,13 +34,16 @@ import {
   LockOutlined,
   LogoutOutlined,
   SwapOutlined,
+  BellOutlined,
 } from '@ant-design/icons';
 import { hasPermission, PermissionCode } from '@shared/permissions';
+import type { StockAlertDigestDTO } from '@shared/types/inventory';
 import { invokeIpc } from '../../api/ipc-client';
 import { useAppStore } from '../../stores/app-store';
 import { AuditLogsPage } from './AuditLogsPage';
 import { CategoriesPage } from './CategoriesPage';
 import { EmployeesPage } from './EmployeesPage';
+import { InventoryPage } from './InventoryPage';
 import { OrdersAndShiftsPage } from './OrdersAndShiftsPage';
 import { ProductsPage } from './ProductsPage';
 import { RolesPage } from './RolesPage';
@@ -79,10 +85,17 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
   },
   {
     key: 'suppliers',
-    label: '供应商管理',
+    label: '供应商与往来账',
     group: '商品与供应链',
     icon: <ShopOutlined />,
     requiredPerm: 'product.view',
+  },
+  {
+    key: 'inventory',
+    label: '采购与库存盘点',
+    group: '商品与供应链',
+    icon: <DatabaseOutlined />,
+    requiredPerm: 'stock.view',
   },
   {
     key: 'employees',
@@ -111,14 +124,6 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     group: '系统管理',
     icon: <AuditOutlined />,
     requiredPerm: 'report.audit_log.view',
-  },
-  {
-    key: 'inventory',
-    label: '采购与库存盘点',
-    group: '后续阶段模块',
-    icon: <DatabaseOutlined />,
-    requiredPerm: 'stock.view',
-    stageHint: '第 5 阶段开放：采购入库（移动加权平均成本）、盘点、报损报溢、库存流水与预警',
   },
   {
     key: 'members',
@@ -160,6 +165,20 @@ export const AdminLayoutPage: React.FC = () => {
   }, [session]);
 
   const [activeKey, setActiveKey] = useState<string>(() => visibleMenus[0]?.key ?? 'products');
+  const [alertDigest, setAlertDigest] = useState<StockAlertDigestDTO | null>(null);
+  const [alertModalOpen, setAlertModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    invokeIpc('stock:alertDigest').then((res) => {
+      if (active && res.ok) {
+        setAlertDigest(res.data);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeKey]);
 
   const currentMenu = useMemo(
     () => visibleMenus.find((m) => m.key === activeKey) ?? visibleMenus[0] ?? null,
@@ -200,6 +219,8 @@ export const AdminLayoutPage: React.FC = () => {
         return <CategoriesPage />;
       case 'suppliers':
         return <SuppliersPage />;
+      case 'inventory':
+        return <InventoryPage />;
       case 'employees':
         return <EmployeesPage />;
       case 'roles':
@@ -281,6 +302,18 @@ export const AdminLayoutPage: React.FC = () => {
           />
 
           <Space size={10}>
+            {alertDigest && alertDigest.totalAttentionCount > 0 && (
+              <Badge count={alertDigest.totalAttentionCount} size="small">
+                <Button
+                  size="small"
+                  danger
+                  icon={<BellOutlined />}
+                  onClick={() => setAlertModalOpen(true)}
+                >
+                  库存/临期预警
+                </Button>
+              </Badge>
+            )}
             <Tag color="blue">
               当前账号：{session.employee.name}（{session.employee.code} · {session.employee.roleName}）
             </Tag>
@@ -307,6 +340,50 @@ export const AdminLayoutPage: React.FC = () => {
           {renderContent()}
         </Content>
       </Layout>
+
+      <Modal
+        open={alertModalOpen}
+        title="门店库存与保质期预警速览"
+        onCancel={() => setAlertModalOpen(false)}
+        footer={
+          <Space>
+            <Button onClick={() => setAlertModalOpen(false)}>稍后处理</Button>
+            {visibleMenus.some((m) => m.key === 'inventory') && (
+              <Button
+                type="primary"
+                onClick={() => {
+                  setAlertModalOpen(false);
+                  setActiveKey('inventory');
+                }}
+              >
+                前往库存中心处理
+              </Button>
+            )}
+          </Space>
+        }
+      >
+        {alertDigest && (
+          <>
+            <Space wrap style={{ marginBottom: 12 }}>
+              <Tag color="error">已过期：{alertDigest.expiredCount} 种</Tag>
+              <Tag color="warning">保质期临期：{alertDigest.nearExpiryCount} 种</Tag>
+              <Tag color="volcano">低于库存下限：{alertDigest.lowStockCount} 种</Tag>
+              <Tag color="gold">超出库存上限：{alertDigest.highStockCount} 种</Tag>
+            </Space>
+            <Table
+              rowKey="skuId"
+              size="small"
+              pagination={false}
+              dataSource={alertDigest.topItems}
+              columns={[
+                { title: '条码', dataIndex: 'barcode', width: 135 },
+                { title: '商品名称', dataIndex: 'productName' },
+                { title: '预警详情', dataIndex: 'detailText' },
+              ]}
+            />
+          </>
+        )}
+      </Modal>
     </Layout>
   );
 };

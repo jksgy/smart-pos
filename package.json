@@ -1,6 +1,6 @@
 {
   "name": "smart-pos-local",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "智慧收银 - 零售店本地单机版收银系统",
   "main": "./out/main/index.js",
   "author": "SmartPOS Team",

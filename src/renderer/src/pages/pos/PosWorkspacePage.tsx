@@ -51,11 +51,13 @@ import {
   ExperimentOutlined,
   RollbackOutlined,
   SwapOutlined,
+  BellOutlined,
 } from '@ant-design/icons';
 import { bpToFoldString, fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
 import { hasPermission } from '@shared/permissions';
 import { calculateCart } from '@shared/pricing/cart-calculator';
 import type { PosSkuHitDTO } from '@shared/types/product';
+import type { StockAlertDigestDTO } from '@shared/types/inventory';
 import { formatDateTime } from '@shared/utils/biz-date';
 import { invokeIpc, showAppError } from '../../api/ipc-client';
 import { useHasPermission } from '../../components/PermissionGuard';
@@ -167,6 +169,8 @@ export const PosWorkspacePage: React.FC = () => {
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
   const [pwdForm] = Form.useForm<{ oldPassword: string; newPassword: string }>();
+  const [stockAlertDigest, setStockAlertDigest] = useState<StockAlertDigestDTO | null>(null);
+  const [stockAlertModalOpen, setStockAlertModalOpen] = useState(false);
 
   const scanInputRef = useRef<InputRef>(null);
   const searchInputRef = useRef<InputRef>(null);
@@ -188,6 +192,19 @@ export const PosWorkspacePage: React.FC = () => {
 
   useEffect(() => {
     void initPosData();
+    let active = true;
+    invokeIpc('stock:alertDigest').then((res) => {
+      if (!active || !res.ok) return;
+      setStockAlertDigest(res.data);
+      if (res.data.totalAttentionCount > 0) {
+        message.warning(
+          `库存提醒：当前有 ${res.data.lowStockCount} 种商品低于下限、${res.data.nearExpiryCount + res.data.expiredCount} 种临期/过期商品，点击顶部预警标签可查看`,
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [initPosData]);
 
   useEffect(() => {
@@ -396,7 +413,8 @@ export const PosWorkspacePage: React.FC = () => {
     shiftCashOpen ||
     helpOpen ||
     drawerModalOpen ||
-    pwdModalOpen;
+    pwdModalOpen ||
+    stockAlertModalOpen;
 
   useBarcodeScanner({
     enabled: Boolean(session && !session.locked && !anyModalOpen),
@@ -669,6 +687,15 @@ export const PosWorkspacePage: React.FC = () => {
               </span>
             }
           />
+          {stockAlertDigest && stockAlertDigest.totalAttentionCount > 0 && (
+            <Tag
+              color="volcano"
+              style={{ margin: 0, cursor: 'pointer' }}
+              onClick={() => setStockAlertModalOpen(true)}
+            >
+              <BellOutlined /> 库存/效期预警 ({stockAlertDigest.totalAttentionCount})
+            </Tag>
+          )}
         </Space>
 
         <Space size={8}>
@@ -1658,6 +1685,38 @@ export const PosWorkspacePage: React.FC = () => {
             <Input.Password size="large" />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        open={stockAlertModalOpen}
+        title="收银台库存不足与保质期预警提醒"
+        onCancel={() => setStockAlertModalOpen(false)}
+        footer={
+          <Button type="primary" onClick={() => setStockAlertModalOpen(false)}>
+            知道了 (Esc)
+          </Button>
+        }
+      >
+        {stockAlertDigest && (
+          <>
+            <Space wrap style={{ marginBottom: 12 }}>
+              <Tag color="error">已过期：{stockAlertDigest.expiredCount} 种</Tag>
+              <Tag color="warning">保质期临期：{stockAlertDigest.nearExpiryCount} 种</Tag>
+              <Tag color="volcano">低于安全库存：{stockAlertDigest.lowStockCount} 种</Tag>
+            </Space>
+            <Table
+              rowKey="skuId"
+              size="small"
+              pagination={false}
+              dataSource={stockAlertDigest.topItems}
+              columns={[
+                { title: '条码', dataIndex: 'barcode', width: 135 },
+                { title: '商品名称', dataIndex: 'productName' },
+                { title: '提醒说明', dataIndex: 'detailText' },
+              ]}
+            />
+          </>
+        )}
       </Modal>
     </div>
   );
