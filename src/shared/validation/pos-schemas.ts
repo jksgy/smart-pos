@@ -15,6 +15,10 @@ export const cartMemberSnapshotSchema = z.object({
   useMemberPrice: z.boolean(),
   points: z.number().int(),
   totalBalanceFen: z.number().int(),
+  balancePrincipalFen: z.number().int().optional(),
+  balanceGiftFen: z.number().int().optional(),
+  hasPayPassword: z.boolean().optional(),
+  isBirthdayToday: z.boolean().optional(),
 });
 
 export const cartLineInputSchema = z.object({
@@ -118,6 +122,10 @@ export const submitCheckoutSchema = z.object({
       }),
     )
     .min(1, '请至少选择一种支付方式'),
+  /** 会员储值支付密码（仅当该会员设置了支付密码且本次使用 balance 支付时校验） */
+  memberPayPassword: z.string().max(32).optional(),
+  /** 挂账/赊账支付关联的挂账客户 ID（使用 credit 支付时必填） */
+  creditAccountId: z.number().int().positive().optional(),
   /** 若包含未事先绑定的单次店长授权令牌 */
   grantToken: z.string().optional(),
 });

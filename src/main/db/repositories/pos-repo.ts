@@ -12,7 +12,8 @@ import type {
   SalesReceiptDTO,
   SuspendedOrderDTO,
 } from '@shared/types/pos';
-import { formatBizDocNo } from '@shared/utils/biz-date';
+import { isMemberBirthdayToday } from '@shared/pricing/member-calc';
+import { computeBizDate, formatBizDocNo } from '@shared/utils/biz-date';
 import { generateUuidV7 } from '@shared/utils/uuid';
 import type { DrizzleDb } from '../client';
 import * as schema from '../schema';
@@ -21,7 +22,7 @@ import { CatalogRepository } from './catalog-repo';
 export class PosRepository {
   constructor(private readonly db: DrizzleDb) {}
 
-  /** 获取当前启用的支付方式（第 3 阶段开放现金与记账类渠道：微信/支付宝/银行卡等） */
+  /** 获取当前启用的支付方式（第 6 阶段开放现金、记账、储值、积分抵现与挂账；代金券将在第 7 阶段开放） */
   listEnabledPayMethods(includeAccountKinds = false): PayMethodDTO[] {
     const rows = this.db
       .select()
@@ -31,7 +32,10 @@ export class PosRepository {
       .all();
 
     return rows
-      .filter((r) => includeAccountKinds || r.kind === 'cash' || r.kind === 'record')
+      .filter((r) => {
+        if (!includeAccountKinds) return r.kind === 'cash' || r.kind === 'record';
+        return r.kind !== 'coupon';
+      })
       .map((r) => ({
         code: r.code,
         name: r.name,
@@ -391,18 +395,30 @@ export class PosRepository {
       .limit(20)
       .all();
 
-    return rows.map((r) => ({
-      id: r.m.id,
-      cardNo: r.m.cardNo,
-      phone: r.m.phone,
-      name: r.m.name || '会员顾客',
-      levelId: r.lv.id,
-      levelName: r.lv.name,
-      discountBp: r.lv.discountBp,
-      useMemberPrice: r.lv.useMemberPrice === 1,
-      points: r.m.points,
-      totalBalanceFen: r.m.balancePrincipal + r.m.balanceGift,
-    }));
+    const bizDate = computeBizDate(Date.now(), '00:00');
+    return rows.map((r) => {
+      const isBday = isMemberBirthdayToday(r.m.birthdayMd, bizDate);
+      const effectiveDiscountBp =
+        isBday && r.lv.birthdayDiscountBp !== null
+          ? Math.min(r.lv.discountBp, r.lv.birthdayDiscountBp)
+          : r.lv.discountBp;
+      return {
+        id: r.m.id,
+        cardNo: r.m.cardNo,
+        phone: r.m.phone,
+        name: r.m.name || '会员顾客',
+        levelId: r.lv.id,
+        levelName: r.lv.name,
+        discountBp: effectiveDiscountBp,
+        useMemberPrice: r.lv.useMemberPrice === 1,
+        points: r.m.points,
+        totalBalanceFen: r.m.balancePrincipal + r.m.balanceGift,
+        balancePrincipalFen: r.m.balancePrincipal,
+        balanceGiftFen: r.m.balanceGift,
+        hasPayPassword: Boolean(r.m.payPasswordHash),
+        isBirthdayToday: isBday,
+      };
+    });
   }
 
   quickCreateMember(phone: string, name: string, operatorId: number): CartMemberSnapshot {

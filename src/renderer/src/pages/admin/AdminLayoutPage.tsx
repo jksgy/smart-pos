@@ -44,6 +44,7 @@ import { AuditLogsPage } from './AuditLogsPage';
 import { CategoriesPage } from './CategoriesPage';
 import { EmployeesPage } from './EmployeesPage';
 import { InventoryPage } from './InventoryPage';
+import { MembersPage } from './MembersPage';
 import { OrdersAndShiftsPage } from './OrdersAndShiftsPage';
 import { ProductsPage } from './ProductsPage';
 import { RolesPage } from './RolesPage';
@@ -98,6 +99,13 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     requiredPerm: 'stock.view',
   },
   {
+    key: 'members',
+    label: '会员积分与储值',
+    group: '会员与营销',
+    icon: <CrownOutlined />,
+    requiredPerm: 'member.view',
+  },
+  {
     key: 'employees',
     label: '员工与登录记录',
     group: '员工与权限',
@@ -124,14 +132,6 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     group: '系统管理',
     icon: <AuditOutlined />,
     requiredPerm: 'report.audit_log.view',
-  },
-  {
-    key: 'members',
-    label: '会员积分与储值',
-    group: '后续阶段模块',
-    icon: <CrownOutlined />,
-    requiredPerm: 'member.view',
-    stageHint: '第 6 阶段开放：会员等级、积分规则、储值充值（本金/赠送金分账）',
   },
   {
     key: 'promotions',
@@ -221,6 +221,8 @@ export const AdminLayoutPage: React.FC = () => {
         return <SuppliersPage />;
       case 'inventory':
         return <InventoryPage />;
+      case 'members':
+        return <MembersPage />;
       case 'employees':
         return <EmployeesPage />;
       case 'roles':

@@ -9,10 +9,11 @@
  * 4. 良品回库自动拆解组合商品与整箱换算比，残次转报损自动生成已审核报损单且台账严丝合缝。
  */
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { AppError } from '@shared/errors';
 import { divRound, fenToYuanString } from '@shared/money';
 import { hasPermission } from '@shared/permissions';
+import { calcStoredValueRefundSplit } from '@shared/pricing/member-calc';
 import { calcOriginOrderRefundPlan } from '@shared/pricing/refund-shift-calc';
 import type {
   RefundableOrderDTO,
@@ -404,17 +405,10 @@ export class RefundService {
           }
 
           if (memberRow) {
-            const pointsAfter = memberRow.points - actualPointsDeducted;
+            let runningPoints = memberRow.points - actualPointsDeducted;
+            let principalAfter = memberRow.balancePrincipal;
+            let giftAfter = memberRow.balanceGift;
             const spentAfter = Math.max(0, memberRow.totalSpent - plan.finalRefundTotalFen);
-            txCtx.db
-              .update(schema.member)
-              .set({
-                points: pointsAfter,
-                totalSpent: spentAfter,
-                updatedAt: now,
-              })
-              .where(eq(schema.member.id, memberRow.id))
-              .run();
 
             if (actualPointsDeducted > 0) {
               txCtx.db
@@ -425,12 +419,185 @@ export class RefundService {
                   bizId: refundId,
                   bizNo: refundNo,
                   pointsChange: -actualPointsDeducted,
-                  pointsAfter,
+                  pointsAfter: runningPoints,
                   remark: `退货扣回积分（原单 ${orderRow.orderNo}）`,
                   operatorId: session.employee.id,
                   createdAt: now,
                 })
                 .run();
+            }
+
+            // 若原单使用了积分抵现，按退货比例退还抵扣积分
+            const origPointsPay = txCtx.db
+              .select({
+                pts: sql<number>`coalesce(sum(${schema.salesPayment.pointsUsed}), 0)`,
+              })
+              .from(schema.salesPayment)
+              .where(
+                and(
+                  eq(schema.salesPayment.orderId, orderRow.id),
+                  eq(schema.salesPayment.payMethod, 'points'),
+                ),
+              )
+              .get();
+            const totalOrigPointsUsed = Number(origPointsPay?.pts ?? 0);
+            if (totalOrigPointsUsed > 0 && orderRow.payableAmount > 0) {
+              const returnPts = allItemsReturned
+                ? totalOrigPointsUsed
+                : divRound(totalOrigPointsUsed * plan.finalRefundTotalFen, orderRow.payableAmount);
+              if (returnPts > 0) {
+                runningPoints += returnPts;
+                txCtx.db
+                  .insert(schema.memberPointsLedger)
+                  .values({
+                    memberId: memberRow.id,
+                    bizType: 'refund_return',
+                    bizId: refundId,
+                    bizNo: refundNo,
+                    pointsChange: returnPts,
+                    pointsAfter: runningPoints,
+                    remark: `退货返还抵现积分（原单 ${orderRow.orderNo}）`,
+                    operatorId: session.employee.id,
+                    createdAt: now,
+                  })
+                  .run();
+              }
+            }
+
+            // 若本次退款包含原路退回会员储值（balance），按原消费本金/赠送金比例双轨退回
+            const balanceRefundFen = normalizedPayments
+              .filter((p) => p.payMethod === 'balance')
+              .reduce((s, p) => s + p.amountFen, 0);
+            if (balanceRefundFen > 0) {
+              const origConsume = txCtx.db
+                .select()
+                .from(schema.memberBalanceLedger)
+                .where(
+                  and(
+                    eq(schema.memberBalanceLedger.memberId, memberRow.id),
+                    eq(schema.memberBalanceLedger.bizType, 'consume'),
+                    eq(schema.memberBalanceLedger.bizId, orderRow.id),
+                  ),
+                )
+                .get();
+
+              const priorRefundIds = txCtx.db
+                .select({ id: schema.refundOrder.id })
+                .from(schema.refundOrder)
+                .where(eq(schema.refundOrder.originOrderId, orderRow.id))
+                .all()
+                .map((x) => x.id)
+                .filter((id) => id !== refundId);
+
+              let alreadyRefP = 0;
+              let alreadyRefG = 0;
+              if (priorRefundIds.length > 0) {
+                const priorBal = txCtx.db
+                  .select({
+                    p: sql<number>`coalesce(sum(${schema.memberBalanceLedger.principalChange}), 0)`,
+                    g: sql<number>`coalesce(sum(${schema.memberBalanceLedger.giftChange}), 0)`,
+                  })
+                  .from(schema.memberBalanceLedger)
+                  .where(
+                    and(
+                      eq(schema.memberBalanceLedger.bizType, 'refund'),
+                      inArray(schema.memberBalanceLedger.bizId, priorRefundIds),
+                    ),
+                  )
+                  .get();
+                alreadyRefP = Number(priorBal?.p ?? 0);
+                alreadyRefG = Number(priorBal?.g ?? 0);
+              }
+
+              const refSplit = calcStoredValueRefundSplit({
+                origPrincipalUsedFen: Math.abs(origConsume?.principalChange ?? 0),
+                origGiftUsedFen: Math.abs(origConsume?.giftChange ?? 0),
+                alreadyRefundedPrincipalFen: alreadyRefP,
+                alreadyRefundedGiftFen: alreadyRefG,
+                refundAmountFen: balanceRefundFen,
+              });
+
+              principalAfter += refSplit.refundPrincipalFen;
+              giftAfter += refSplit.refundGiftFen;
+
+              txCtx.db
+                .insert(schema.memberBalanceLedger)
+                .values({
+                  memberId: memberRow.id,
+                  bizType: 'refund',
+                  bizId: refundId,
+                  bizNo: refundNo,
+                  principalChange: refSplit.refundPrincipalFen,
+                  giftChange: refSplit.refundGiftFen,
+                  principalAfter,
+                  giftAfter,
+                  terminalId: session.terminal.id,
+                  operatorId: session.employee.id,
+                  remark: `退货原路退回储值（原单 ${orderRow.orderNo}：本金 +¥${fenToYuanString(refSplit.refundPrincipalFen)}，赠送金 +¥${fenToYuanString(refSplit.refundGiftFen)}）`,
+                  createdAt: now,
+                })
+                .run();
+            }
+
+            txCtx.db
+              .update(schema.member)
+              .set({
+                points: runningPoints,
+                balancePrincipal: principalAfter,
+                balanceGift: giftAfter,
+                totalSpent: spentAfter,
+                updatedAt: now,
+              })
+              .where(eq(schema.member.id, memberRow.id))
+              .run();
+          }
+
+          // 若本次退款选择冲减赊账挂账（credit），自动冲减原单对应客户的欠款余额
+          const creditRefundFen = normalizedPayments
+            .filter((p) => p.payMethod === 'credit')
+            .reduce((s, p) => s + p.amountFen, 0);
+          if (creditRefundFen > 0) {
+            const origCreditPay = txCtx.db
+              .select()
+              .from(schema.salesPayment)
+              .where(
+                and(
+                  eq(schema.salesPayment.orderId, orderRow.id),
+                  eq(schema.salesPayment.payMethod, 'credit'),
+                ),
+              )
+              .get();
+            if (origCreditPay?.creditAccountId) {
+              const acc = txCtx.db
+                .select()
+                .from(schema.creditAccount)
+                .where(eq(schema.creditAccount.id, origCreditPay.creditAccountId))
+                .get();
+              if (acc) {
+                const nextDebt = Math.max(0, acc.balance - creditRefundFen);
+                txCtx.db
+                  .update(schema.creditAccount)
+                  .set({ balance: nextDebt, updatedAt: now })
+                  .where(eq(schema.creditAccount.id, acc.id))
+                  .run();
+                txCtx.db
+                  .insert(schema.creditLedger)
+                  .values({
+                    creditAccountId: acc.id,
+                    bizType: 'refund',
+                    bizId: refundId,
+                    bizNo: refundNo,
+                    amountChange: -creditRefundFen,
+                    balanceAfter: nextDebt,
+                    payMethod: 'credit',
+                    shiftId: activeShift.id,
+                    remark: `销售退货冲减赊账欠款（原单 ${orderRow.orderNo}）`,
+                    createdBy: session.employee.id,
+                    createdAt: now,
+                    updatedAt: now,
+                  })
+                  .run();
+              }
             }
           }
 

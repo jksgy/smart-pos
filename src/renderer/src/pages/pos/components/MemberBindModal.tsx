@@ -3,10 +3,24 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Divider, Form, Input, Modal, Space, Table, Tag, Typography, message } from 'antd';
+import {
+  Alert,
+  Button,
+  Divider,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
 import type { InputRef } from 'antd';
-import { UserAddOutlined, SearchOutlined } from '@ant-design/icons';
-import { bpToFoldString, fenToYuanString } from '@shared/money';
+import { SearchOutlined, UserAddOutlined, WalletOutlined } from '@ant-design/icons';
+import { bpToFoldString, fenToYuanString, yuanToFen } from '@shared/money';
 import type { CartMemberSnapshot } from '@shared/types/pos';
 import { invokeIpc, showAppError } from '../../../api/ipc-client';
 import { useHasPermission } from '../../../components/PermissionGuard';
@@ -17,12 +31,16 @@ const MemberBindBody: React.FC<{
   onClose: () => void;
 }> = ({ currentMember, onSelect, onClose }) => {
   const canCreateMember = useHasPermission('member.create');
+  const canRecharge = useHasPermission('member.recharge');
 
   const [keyword, setKeyword] = useState('');
   const [results, setResults] = useState<CartMemberSnapshot[]>([]);
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [creating, setCreating] = useState(false);
   const [createForm] = Form.useForm<{ phone: string; name: string }>();
+  const [quickRechargeYuan, setQuickRechargeYuan] = useState<number>(200);
+  const [quickRechargeMethod, setQuickRechargeMethod] = useState<string>('wechat');
+  const [recharging, setRecharging] = useState(false);
 
   const searchRef = useRef<InputRef>(null);
 
@@ -89,6 +107,90 @@ const MemberBindBody: React.FC<{
         </Space>
       }
     >
+      {currentMember && (
+        <Alert
+          type={currentMember.isBirthdayToday ? 'warning' : 'info'}
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={
+            <Space wrap>
+              <strong>
+                当前已绑定：{currentMember.name} ({currentMember.cardNo})
+              </strong>
+              <Tag color="gold">
+                {currentMember.levelName} · {bpToFoldString(currentMember.discountBp)}
+              </Tag>
+              {currentMember.isBirthdayToday && <Tag color="magenta">今日生日专享折扣已生效</Tag>}
+              <span>
+                储值：<strong>{fenToYuanString(currentMember.totalBalanceFen, true)}</strong>
+                {currentMember.balancePrincipalFen !== undefined &&
+                  ` (本 ${fenToYuanString(currentMember.balancePrincipalFen)} / 赠 ${fenToYuanString(currentMember.balanceGiftFen ?? 0)})`}
+              </span>
+            </Space>
+          }
+          description={
+            canRecharge ? (
+              <Space wrap style={{ marginTop: 6 }}>
+                <span>前台快捷储值：</span>
+                {[100, 200, 500].map((y) => (
+                  <Button key={y} size="small" onClick={() => setQuickRechargeYuan(y)}>
+                    ¥{y}
+                  </Button>
+                ))}
+                <InputNumber
+                  size="small"
+                  min={1}
+                  precision={2}
+                  prefix="¥"
+                  value={quickRechargeYuan}
+                  onChange={(v) => setQuickRechargeYuan(v ?? 0)}
+                  style={{ width: 95 }}
+                />
+                <Select
+                  size="small"
+                  value={quickRechargeMethod}
+                  onChange={setQuickRechargeMethod}
+                  style={{ width: 95 }}
+                  options={[
+                    { value: 'wechat', label: '微信' },
+                    { value: 'alipay', label: '支付宝' },
+                    { value: 'cash', label: '现金' },
+                  ]}
+                />
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<WalletOutlined />}
+                  loading={recharging}
+                  onClick={() => {
+                    setRecharging(true);
+                    invokeIpc('member:recharge', {
+                      memberId: currentMember.id,
+                      principalAmountFen: yuanToFen(quickRechargeYuan),
+                      giftAmountFen: 0,
+                      giftPoints: 0,
+                      payMethod: quickRechargeMethod,
+                      remark: '收银台现场快捷充值',
+                    }).then((res) => {
+                      setRecharging(false);
+                      if (!res.ok) return showAppError(res.error);
+                      message.success(
+                        `充值成功！本金 +¥${fenToYuanString(res.data.principalAmountFen)}，赠送 +¥${fenToYuanString(res.data.giftAmountFen)}`,
+                      );
+                      invokeIpc('pos:searchMember', { keyword: currentMember.phone }).then((s) => {
+                        if (s.ok && s.data[0]) onSelect(s.data[0]);
+                      });
+                    });
+                  }}
+                >
+                  立即充值
+                </Button>
+              </Space>
+            ) : undefined
+          }
+        />
+      )}
+
       <Input.Search
         ref={searchRef}
         size="large"

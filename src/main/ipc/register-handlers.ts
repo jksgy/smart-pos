@@ -58,6 +58,18 @@ import {
   setStocktakeItemCountSchema,
 } from '@shared/validation/inventory-schemas';
 import {
+  memberPointsAdjustSchema,
+  memberRechargeRefundSchema,
+  memberRechargeSchema,
+  queryCreditAccountsSchema,
+  queryMembersSchema,
+  repayCreditAccountSchema,
+  saveCreditAccountSchema,
+  saveMemberLevelSchema,
+  saveMemberSchema,
+  saveRechargeRuleSchema,
+} from '@shared/validation/member-schemas';
+import {
   changeOwnPasswordSchema,
   clearDemoDataSchema,
   createEmployeeSchema,
@@ -78,7 +90,9 @@ import {
 } from '@shared/validation/schemas';
 import { AuthService } from '../services/auth-service';
 import { CatalogService } from '../services/catalog-service';
+import { CreditService } from '../services/credit-service';
 import { EmployeeService } from '../services/employee-service';
+import { MemberService } from '../services/member-service';
 import { PosService } from '../services/pos-service';
 import { ProductExcelService } from '../services/product-excel-service';
 import { ProductService } from '../services/product-service';
@@ -638,5 +652,134 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('stockAdjust:void', z.object({ id: z.string().min(1) }), (input) => {
     return new StocktakeAndAdjustService().voidStockAdjust(input.id);
+  });
+
+  // ==================== 10. 第 6 阶段：会员管理、储值分账、积分与赊账挂账 ====================
+  registerIpc('member:query', queryMembersSchema, (input) => {
+    return new MemberService().queryMembers(input);
+  });
+
+  registerIpc('member:detail', z.object({ memberId: z.number().int().positive() }), (input) => {
+    return new MemberService().getMemberDetail(input.memberId);
+  });
+
+  registerIpc('member:save', saveMemberSchema, (input) => {
+    return new MemberService().saveMember(input);
+  });
+
+  registerIpc('member:listLevels', null, () => {
+    return new MemberService().listLevels();
+  });
+
+  registerIpc('member:saveLevel', saveMemberLevelSchema, (input) => {
+    return new MemberService().saveLevel(input);
+  });
+
+  registerIpc('member:deleteLevel', z.object({ id: z.number().int().positive() }), (input) => {
+    return new MemberService().deleteLevel(input.id);
+  });
+
+  registerIpc('member:listRechargeRules', null, () => {
+    return new MemberService().listRechargeRules();
+  });
+
+  registerIpc('member:saveRechargeRule', saveRechargeRuleSchema, (input) => {
+    return new MemberService().saveRechargeRule(input);
+  });
+
+  registerIpc(
+    'member:deleteRechargeRule',
+    z.object({ id: z.number().int().positive() }),
+    (input) => {
+      return new MemberService().deleteRechargeRule(input.id);
+    },
+  );
+
+  registerIpc('member:recharge', memberRechargeSchema, (input) => {
+    return new MemberService().rechargeMember(input);
+  });
+
+  registerIpc('member:refundRecharge', memberRechargeRefundSchema, (input) => {
+    return new MemberService().refundMemberRecharge(input);
+  });
+
+  registerIpc('member:adjustPoints', memberPointsAdjustSchema, (input) => {
+    return new MemberService().adjustOrExchangePoints(input);
+  });
+
+  registerIpc('member:downloadTemplate', null, async (__, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const defaultPath = path.join(app.getPath('downloads'), '智慧收银_会员导入标准模板.xlsx');
+    const dialogRes = win
+      ? await dialog.showSaveDialog(win, {
+          title: '保存会员导入标准模板',
+          defaultPath,
+          filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+        })
+      : { canceled: false, filePath: defaultPath };
+    if (dialogRes.canceled || !dialogRes.filePath) {
+      return { saved: false, filePath: '' };
+    }
+    await new MemberService().writeMemberTemplateFile(dialogRes.filePath);
+    return { saved: true, filePath: dialogRes.filePath };
+  });
+
+  registerIpc(
+    'member:importExcel',
+    z.object({ filePath: z.string().trim().optional() }),
+    async (input, event) => {
+      let targetPath = input.filePath ?? '';
+      if (!targetPath) {
+        const win = BrowserWindow.fromWebContents(event.sender);
+        const dialogRes = win
+          ? await dialog.showOpenDialog(win, {
+              title: '选择会员导入 Excel 文件',
+              properties: ['openFile'],
+              filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+            })
+          : { canceled: true, filePaths: [] };
+        if (dialogRes.canceled || dialogRes.filePaths.length === 0) return null;
+        targetPath = dialogRes.filePaths[0]!;
+      }
+      return new MemberService().importMembersFromFile(targetPath);
+    },
+  );
+
+  registerIpc('member:exportExcel', null, async (__, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const defaultPath = path.join(app.getPath('downloads'), `会员档案导出_${stamp}.xlsx`);
+    const dialogRes = win
+      ? await dialog.showSaveDialog(win, {
+          title: '导出会员档案 Excel',
+          defaultPath,
+          filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+        })
+      : { canceled: false, filePath: defaultPath };
+    if (dialogRes.canceled || !dialogRes.filePath) {
+      return { saved: false, filePath: '', exportedCount: 0 };
+    }
+    const exportedCount = await new MemberService().exportMembersToFile(dialogRes.filePath);
+    return { saved: true, filePath: dialogRes.filePath, exportedCount };
+  });
+
+  registerIpc('credit:listAccounts', queryCreditAccountsSchema, (input) => {
+    return new CreditService().listAccounts(input);
+  });
+
+  registerIpc('credit:saveAccount', saveCreditAccountSchema, (input) => {
+    return new CreditService().saveAccount(input);
+  });
+
+  registerIpc(
+    'credit:listLedgers',
+    z.object({ creditAccountId: z.number().int().positive().optional() }),
+    (input) => {
+      return new CreditService().listLedgers(input.creditAccountId);
+    },
+  );
+
+  registerIpc('credit:repayAccount', repayCreditAccountSchema, (input) => {
+    return new CreditService().repayAccount(input);
   });
 }

@@ -8,10 +8,16 @@
  * - 打印与钱箱脉冲在事务 COMMIT 成功后异步入队，打印异常不影响已落库订单。
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import bcrypt from 'bcryptjs';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { AppError } from '@shared/errors';
-import { divRound, milliToQtyString } from '@shared/money';
+import { divRound, fenToYuanString, milliToQtyString } from '@shared/money';
 import { calculateCart, validatePaymentsAndCalcChange } from '@shared/pricing/cart-calculator';
+import {
+  calcPointsNeededForFen,
+  calcStoredValueConsume,
+  resolveUpgradedMemberLevel,
+} from '@shared/pricing/member-calc';
 import type {
   ActiveShiftDTO,
   CartMemberSnapshot,
@@ -87,7 +93,7 @@ export class PosService {
         });
 
     return {
-      payMethods: posRepo.listEnabledPayMethods(false),
+      payMethods: posRepo.listEnabledPayMethods(true),
       quickGroups: posRepo.listQuickPanelGroups(),
       activeShift,
       restoredCart: posRepo.getCurrentCart(session.terminal.id),
@@ -414,6 +420,13 @@ export class PosService {
       });
     }
 
+    // 若包含赊账/挂账收款，提前校验 pos.credit_sale 权限（支持店长单次授权）
+    let creditAuthorizerId: number | null = null;
+    if (input.payments.some((p) => p.payMethod === 'credit' && p.tenderedAmountFen > 0)) {
+      const creditCheck = sessionManager.requirePermission('pos.credit_sale', input.grantToken);
+      creditAuthorizerId = creditCheck.authorizerId;
+    }
+
     const settingRepoOuter = new SettingRepository(this.ctx.db);
     const printerConfig = settingRepoOuter.getPrinterConfig(0);
 
@@ -475,7 +488,7 @@ export class PosService {
           });
         }
 
-        const methodDefs = posRepo.listEnabledPayMethods(false);
+        const methodDefs = posRepo.listEnabledPayMethods(true);
         const payPlan = validatePaymentsAndCalcChange(
           calc.payableAmountFen,
           input.payments,
@@ -773,12 +786,53 @@ export class PosService {
             .run();
         }
 
-        // 11. 写入支付明细 sales_payment
+        // 11. 写入支付明细 sales_payment，并同步执行储值分账扣款、积分抵现与挂账入账
         let cashNetIncome = 0;
+        let totalBalancePayFen = 0;
+        let totalPointsPayFen = 0;
+        let totalPointsRedeemed = 0;
+        let totalCreditPayFen = 0;
+
         for (const p of payPlan.items) {
-          if (p.payMethod === 'cash') {
-            cashNetIncome += p.amountFen;
+          if (p.payMethod === 'cash') cashNetIncome += p.amountFen;
+          if (p.payMethod === 'balance') totalBalancePayFen += p.amountFen;
+          if (p.payMethod === 'points') totalPointsPayFen += p.amountFen;
+          if (p.payMethod === 'credit') totalCreditPayFen += p.amountFen;
+        }
+
+        if (totalPointsPayFen > 0) {
+          if (!input.cart.member) {
+            throw new AppError({
+              code: 'VALIDATION_ERROR',
+              message: '使用积分抵现支付前，请先绑定会员',
+            });
           }
+          totalPointsRedeemed = calcPointsNeededForFen(
+            totalPointsPayFen,
+            bizSettings.pointsRedeemRate,
+          );
+        }
+
+        if (totalBalancePayFen > 0 && !input.cart.member) {
+          throw new AppError({
+            code: 'VALIDATION_ERROR',
+            message: '使用会员储值支付前，请先绑定会员',
+          });
+        }
+
+        if (totalCreditPayFen > 0 && !input.creditAccountId) {
+          throw new AppError({
+            code: 'VALIDATION_ERROR',
+            message: '使用赊账/挂账收款时必须选择挂账客户',
+          });
+        }
+
+        for (const p of payPlan.items) {
+          const linePointsUsed =
+            p.payMethod === 'points'
+              ? calcPointsNeededForFen(p.amountFen, bizSettings.pointsRedeemRate)
+              : null;
+
           txCtx.db
             .insert(schema.salesPayment)
             .values({
@@ -788,6 +842,8 @@ export class PosService {
               tenderedAmount: p.tenderedAmountFen,
               refNo: p.refNo,
               memberId: input.cart.member?.id ?? null,
+              pointsUsed: linePointsUsed,
+              creditAccountId: p.payMethod === 'credit' ? (input.creditAccountId ?? null) : null,
               bizDate,
               createdAt: now,
             })
@@ -825,7 +881,7 @@ export class PosService {
           }
         }
 
-        // 13. 非练习模式下：更新会员积分/消费统计、当班汇总与按日商品销售汇总表
+        // 13. 非练习模式下：更新会员储值/积分/消费统计与自动升级、赊账挂账、当班汇总与按日商品销售汇总表
         if (!isPractice) {
           if (input.cart.member) {
             const mRow = txCtx.db
@@ -834,20 +890,79 @@ export class PosService {
               .where(eq(schema.member.id, input.cart.member.id))
               .get();
             if (mRow) {
-              const pointsAfter = mRow.points + pointsEarned;
-              txCtx.db
-                .update(schema.member)
-                .set({
-                  points: pointsAfter,
-                  totalSpent: mRow.totalSpent + calc.payableAmountFen,
-                  totalOrders: mRow.totalOrders + 1,
-                  lastVisitAt: now,
-                  updatedAt: now,
-                })
-                .where(eq(schema.member.id, mRow.id))
-                .run();
+              let principalAfter = mRow.balancePrincipal;
+              let giftAfter = mRow.balanceGift;
+              let runningPoints = mRow.points;
 
+              // 13.1 储值分账扣款与支付密码校验
+              if (totalBalancePayFen > 0) {
+                if (mRow.payPasswordHash) {
+                  const pwdOk = Boolean(
+                    input.memberPayPassword &&
+                      bcrypt.compareSync(input.memberPayPassword, mRow.payPasswordHash),
+                  );
+                  if (!pwdOk) {
+                    throw new AppError({
+                      code: 'VALIDATION_ERROR',
+                      message: '会员储值支付密码不正确，请核对后重试',
+                    });
+                  }
+                }
+                const split = calcStoredValueConsume({
+                  principalFen: mRow.balancePrincipal,
+                  giftFen: mRow.balanceGift,
+                  payAmountFen: totalBalancePayFen,
+                });
+                principalAfter = split.principalAfterFen;
+                giftAfter = split.giftAfterFen;
+
+                txCtx.db
+                  .insert(schema.memberBalanceLedger)
+                  .values({
+                    memberId: mRow.id,
+                    bizType: 'consume',
+                    bizId: orderId,
+                    bizNo: orderNo,
+                    principalChange: -split.principalUsedFen,
+                    giftChange: -split.giftUsedFen,
+                    principalAfter,
+                    giftAfter,
+                    terminalId: session.terminal.id,
+                    operatorId: session.employee.id,
+                    remark: `前台储值消费（本金 -¥${fenToYuanString(split.principalUsedFen)}，赠送金 -¥${fenToYuanString(split.giftUsedFen)}）`,
+                    createdAt: now,
+                  })
+                  .run();
+              }
+
+              // 13.2 积分抵现扣减
+              if (totalPointsRedeemed > 0) {
+                if (runningPoints < totalPointsRedeemed) {
+                  throw new AppError({
+                    code: 'BUSINESS_RULE_VIOLATION',
+                    message: `会员当前可用积分（${runningPoints}）不足以抵扣 ${totalPointsRedeemed} 积分`,
+                  });
+                }
+                runningPoints -= totalPointsRedeemed;
+                txCtx.db
+                  .insert(schema.memberPointsLedger)
+                  .values({
+                    memberId: mRow.id,
+                    bizType: 'redeem',
+                    bizId: orderId,
+                    bizNo: orderNo,
+                    pointsChange: -totalPointsRedeemed,
+                    pointsAfter: runningPoints,
+                    remark: `结账积分抵现 ¥${fenToYuanString(totalPointsPayFen)}（单号 ${orderNo}）`,
+                    operatorId: session.employee.id,
+                    createdAt: now,
+                  })
+                  .run();
+              }
+
+              // 13.3 消费获赠积分
               if (pointsEarned > 0) {
+                runningPoints += pointsEarned;
                 txCtx.db
                   .insert(schema.memberPointsLedger)
                   .values({
@@ -856,14 +971,102 @@ export class PosService {
                     bizId: orderId,
                     bizNo: orderNo,
                     pointsChange: pointsEarned,
-                    pointsAfter,
+                    pointsAfter: runningPoints,
                     remark: `消费得积分（单号 ${orderNo}）`,
                     operatorId: session.employee.id,
                     createdAt: now,
                   })
                   .run();
               }
+
+              // 13.4 累计消费与会员等级自动升级判定
+              const nextTotalSpent = mRow.totalSpent + calc.payableAmountFen;
+              const allLevels = txCtx.db
+                .select()
+                .from(schema.memberLevel)
+                .orderBy(asc(schema.memberLevel.sort))
+                .all();
+              const nextLevelId = resolveUpgradedMemberLevel({
+                currentLevelId: mRow.levelId,
+                totalSpentFen: nextTotalSpent,
+                points: runningPoints,
+                levels: allLevels.map((l) => ({
+                  id: l.id,
+                  sort: l.sort,
+                  upgradeSpentFen: l.upgradeSpent,
+                  upgradePoints: l.upgradePoints,
+                })),
+              });
+
+              txCtx.db
+                .update(schema.member)
+                .set({
+                  levelId: nextLevelId,
+                  points: runningPoints,
+                  balancePrincipal: principalAfter,
+                  balanceGift: giftAfter,
+                  totalSpent: nextTotalSpent,
+                  totalOrders: mRow.totalOrders + 1,
+                  lastVisitAt: now,
+                  updatedAt: now,
+                })
+                .where(eq(schema.member.id, mRow.id))
+                .run();
             }
+          }
+
+          // 13.5 赊账 / 挂账客户欠款记账与授信额度保护
+          if (totalCreditPayFen > 0 && input.creditAccountId) {
+            const acc = txCtx.db
+              .select()
+              .from(schema.creditAccount)
+              .where(eq(schema.creditAccount.id, input.creditAccountId))
+              .get();
+            if (!acc || acc.status !== 1) {
+              throw new AppError({
+                code: 'BUSINESS_RULE_VIOLATION',
+                message: '所选挂账客户不存在或已停用',
+              });
+            }
+            const nextDebt = acc.balance + totalCreditPayFen;
+            if (acc.creditLimit !== null && nextDebt > acc.creditLimit) {
+              throw new AppError({
+                code: 'BUSINESS_RULE_VIOLATION',
+                message: `挂账金额超出客户「${acc.name}」的授信额度（限额 ¥${fenToYuanString(acc.creditLimit)}，当前欠款 ¥${fenToYuanString(acc.balance)}）`,
+              });
+            }
+            txCtx.db
+              .update(schema.creditAccount)
+              .set({ balance: nextDebt, updatedAt: now })
+              .where(eq(schema.creditAccount.id, acc.id))
+              .run();
+            txCtx.db
+              .insert(schema.creditLedger)
+              .values({
+                creditAccountId: acc.id,
+                bizType: 'sale',
+                bizId: orderId,
+                bizNo: orderNo,
+                amountChange: totalCreditPayFen,
+                balanceAfter: nextDebt,
+                payMethod: 'credit',
+                shiftId: shiftRow.id,
+                remark: `前台赊账挂账消费（单号 ${orderNo}）`,
+                createdBy: session.employee.id,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .run();
+            auditRepo.insert({
+              action: 'pos.credit_sale',
+              module: 'pos',
+              targetType: 'sales_order',
+              targetId: orderNo,
+              afterValue: { creditAccountId: acc.id, creditAmountFen: totalCreditPayFen, nextDebt },
+              operatorId: session.employee.id,
+              authorizerId: creditAuthorizerId,
+              terminalId: session.terminal.id,
+            });
           }
 
           // 更新当前班次累计订单数与收款金额

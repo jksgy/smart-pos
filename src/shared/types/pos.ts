@@ -14,12 +14,20 @@ export interface CartMemberSnapshot {
   name: string;
   levelId: number;
   levelName: string;
-  /** 等级折扣万分比（如 9500 = 9.5 折） */
+  /** 生效折扣万分比（已自动取等级折扣与生日特惠折扣中的更优项，如 9500 = 9.5 折） */
   discountBp: number;
   useMemberPrice: boolean;
   points: number;
   /** 储值可用总余额（本金 + 赠送金，分） */
   totalBalanceFen: number;
+  /** 储值本金余额（分） */
+  balancePrincipalFen?: number;
+  /** 储值赠送金余额（分） */
+  balanceGiftFen?: number;
+  /** 是否已设置储值消费支付密码 */
+  hasPayPassword?: boolean;
+  /** 今日是否为会员生日 */
+  isBirthdayToday?: boolean;
 }
 
 /** 购物车单行原始输入状态 */

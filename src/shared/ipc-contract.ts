@@ -67,6 +67,28 @@ import type {
   SupplierPaymentDTO,
 } from './types/inventory';
 import type {
+  CreditAccountDTO,
+  CreditLedgerDTO,
+  MemberDetailDTO,
+  MemberImportResultDTO,
+  MemberLevelDTO,
+  MemberListItemDTO,
+  MemberRechargeDTO,
+  RechargeRuleDTO,
+} from './types/member';
+import type {
+  MemberPointsAdjustInput,
+  MemberRechargeInput,
+  MemberRechargeRefundInput,
+  QueryCreditAccountsInput,
+  QueryMembersInput,
+  RepayCreditAccountInput,
+  SaveCreditAccountInput,
+  SaveMemberInput,
+  SaveMemberLevelInput,
+  SaveRechargeRuleInput,
+} from './validation/member-schemas';
+import type {
   ApproveStocktakeInput,
   CreateStocktakeInput,
   CreateSupplierPaymentInput,
@@ -306,6 +328,32 @@ export interface IpcContractMap {
   'stockAdjust:save': { req: SaveStockAdjustInput; res: StockAdjustDTO };
   'stockAdjust:approve': { req: { id: string }; res: StockAdjustDTO };
   'stockAdjust:void': { req: { id: string }; res: { voided: true } };
+
+  // ==================== 第 6 阶段：会员管理、等级、积分、储值分账与赊账挂账 ====================
+  'member:query': { req: QueryMembersInput; res: PaginatedResult<MemberListItemDTO> };
+  'member:detail': { req: { memberId: number }; res: MemberDetailDTO };
+  'member:save': { req: SaveMemberInput; res: MemberListItemDTO };
+
+  'member:listLevels': { req: void; res: MemberLevelDTO[] };
+  'member:saveLevel': { req: SaveMemberLevelInput; res: MemberLevelDTO };
+  'member:deleteLevel': { req: { id: number }; res: { deleted: true } };
+
+  'member:listRechargeRules': { req: void; res: RechargeRuleDTO[] };
+  'member:saveRechargeRule': { req: SaveRechargeRuleInput; res: RechargeRuleDTO };
+  'member:deleteRechargeRule': { req: { id: number }; res: { deleted: true } };
+
+  'member:recharge': { req: MemberRechargeInput; res: MemberRechargeDTO };
+  'member:refundRecharge': { req: MemberRechargeRefundInput; res: MemberRechargeDTO };
+  'member:adjustPoints': { req: MemberPointsAdjustInput; res: { pointsAfter: number } };
+
+  'member:downloadTemplate': { req: void; res: { saved: boolean; filePath: string } };
+  'member:importExcel': { req: { filePath?: string }; res: MemberImportResultDTO | null };
+  'member:exportExcel': { req: void; res: { saved: boolean; filePath: string; exportedCount: number } };
+
+  'credit:listAccounts': { req: QueryCreditAccountsInput; res: CreditAccountDTO[] };
+  'credit:saveAccount': { req: SaveCreditAccountInput; res: CreditAccountDTO };
+  'credit:listLedgers': { req: { creditAccountId?: number }; res: CreditLedgerDTO[] };
+  'credit:repayAccount': { req: RepayCreditAccountInput; res: CreditAccountDTO };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -419,6 +467,25 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'stockAdjust:save',
   'stockAdjust:approve',
   'stockAdjust:void',
+  'member:query',
+  'member:detail',
+  'member:save',
+  'member:listLevels',
+  'member:saveLevel',
+  'member:deleteLevel',
+  'member:listRechargeRules',
+  'member:saveRechargeRule',
+  'member:deleteRechargeRule',
+  'member:recharge',
+  'member:refundRecharge',
+  'member:adjustPoints',
+  'member:downloadTemplate',
+  'member:importExcel',
+  'member:exportExcel',
+  'credit:listAccounts',
+  'credit:saveAccount',
+  'credit:listLedgers',
+  'credit:repayAccount',
 ] as const;
 
 export interface PosBridgeApi {

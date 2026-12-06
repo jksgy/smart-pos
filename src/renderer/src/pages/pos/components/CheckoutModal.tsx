@@ -1,11 +1,5 @@
 /**
- * F12 / 空格 收款结账弹窗组件（见需求第 5.1 节 & 第 9 节）
- *
- * 支持：
- * - 现金（输入实收自动算找零 + ¥10/¥20/¥50/¥100/凑整/刚好 快捷按钮）；
- * - 微信收款码 / 支付宝收款码 / 银行卡 POS 记账；
- * - 组合混合支付（一笔订单拆分多种支付方式，自动补算剩余待付差额）；
- * - 结账按钮防重复提交锁定，结账成功后展示找零大字与热敏小票实时排版预览，按 Enter / Esc 直接开启下一单！
+ * F12 / 空格 收款结账弹窗组件（第 6 阶段增强版：支持储值分账+支付密码、积分抵现、赊账挂账与任意组合支付）
  */
 
 import React, { useEffect, useState } from 'react';
@@ -14,6 +8,7 @@ import {
   Button,
   Col,
   Divider,
+  Input,
   InputNumber,
   Modal,
   Row,
@@ -21,14 +16,18 @@ import {
   Space,
   Tag,
   Typography,
+  message,
 } from 'antd';
 import {
   CheckCircleFilled,
-  PlusOutlined,
   DeleteOutlined,
   DollarOutlined,
+  KeyOutlined,
+  PlusOutlined,
 } from '@ant-design/icons';
 import { fenToYuanString, yuanToFen } from '@shared/money';
+import { calcPointsRedeemFen } from '@shared/pricing/member-calc';
+import type { CreditAccountDTO } from '@shared/types/member';
 import type {
   CartCalculationResult,
   CartSnapshot,
@@ -55,7 +54,6 @@ interface CheckoutModalProps {
   onClose: () => void;
 }
 
-/** 计算向上凑整的常见人民币面额（分） */
 function computeRoundUpFen(payableFen: number): number {
   if (payableFen <= 0) return 0;
   const yuan = Math.ceil(payableFen / 100);
@@ -72,7 +70,9 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
   onCompleted,
   onClose,
 }) => {
-  const enableSound = useAppStore((s) => s.businessSettings.enableSound);
+  const businessSettings = useAppStore((s) => s.businessSettings);
+  const requestSupervisorAuth = useAppStore((s) => s.requestSupervisorAuth);
+  const enableSound = businessSettings.enableSound;
 
   const initialMethod =
     payMethods.find((m) => m.code === defaultPayMethod)?.code ?? payMethods[0]?.code ?? 'cash';
@@ -84,10 +84,24 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
       amountYuan: Number(fenToYuanString(calc.payableAmountFen)),
     },
   ]);
+  const [memberPayPassword, setMemberPayPassword] = useState('');
+  const [creditAccounts, setCreditAccounts] = useState<CreditAccountDTO[]>([]);
+  const [creditAccountId, setCreditAccountId] = useState<number | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
   const [doneResult, setDoneResult] = useState<CheckoutResultDTO | null>(null);
 
-  // 计算当前实收合计与待补差额 / 应找零
+  useEffect(() => {
+    let active = true;
+    invokeIpc('credit:listAccounts', { keyword: '', onlyWithDebt: false }).then((res) => {
+      if (active && res.ok) {
+        setCreditAccounts(res.data.filter((a) => a.status === 1));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const totalTenderedFen = rows.reduce((sum, r) => {
     try {
       return sum + yuanToFen(r.amountYuan ?? 0);
@@ -98,10 +112,18 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
 
   const diffFen = totalTenderedFen - calc.payableAmountFen;
   const hasCashRow = rows.some((r) => r.payMethod === 'cash');
+  const usesBalance = rows.some((r) => r.payMethod === 'balance' && (r.amountYuan ?? 0) > 0);
+  const usesCredit = rows.some((r) => r.payMethod === 'credit' && (r.amountYuan ?? 0) > 0);
   const changeFen = diffFen > 0 && hasCashRow ? diffFen : 0;
   const shortFen = diffFen < 0 ? -diffFen : 0;
 
-  // 结账成功结果界面按 Enter 自动完成进入下一单
+  const maxPointsRedeemFen = cart.member
+    ? Math.min(
+        calc.payableAmountFen,
+        calcPointsRedeemFen(cart.member.points, businessSettings.pointsRedeemRate),
+      )
+    : 0;
+
   useEffect(() => {
     if (!doneResult) return;
     const onKey = (e: KeyboardEvent): void => {
@@ -115,6 +137,28 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
   }, [doneResult, onCompleted]);
 
   const setSingleQuickMethod = (methodCode: string, customFen?: number): void => {
+    if (methodCode === 'balance' && cart.member) {
+      const balFen = Math.min(cart.member.totalBalanceFen, calc.payableAmountFen);
+      const remainFen = calc.payableAmountFen - balFen;
+      if (remainFen > 0 && balFen > 0) {
+        setRows([
+          { id: 'p-1', payMethod: 'balance', amountYuan: Number(fenToYuanString(balFen)) },
+          { id: 'p-2', payMethod: 'cash', amountYuan: Number(fenToYuanString(remainFen)) },
+        ]);
+        return;
+      }
+    }
+    if (methodCode === 'points' && cart.member && maxPointsRedeemFen > 0) {
+      const ptsFen = Math.min(maxPointsRedeemFen, calc.payableAmountFen);
+      const remainFen = calc.payableAmountFen - ptsFen;
+      if (remainFen > 0) {
+        setRows([
+          { id: 'p-1', payMethod: 'points', amountYuan: Number(fenToYuanString(ptsFen)) },
+          { id: 'p-2', payMethod: 'cash', amountYuan: Number(fenToYuanString(remainFen)) },
+        ]);
+        return;
+      }
+    }
     const fen = customFen ?? calc.payableAmountFen;
     setRows([{ id: 'p-1', payMethod: methodCode, amountYuan: Number(fenToYuanString(fen)) }]);
   };
@@ -125,14 +169,22 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
     const remainYuan = shortFen > 0 ? Number(fenToYuanString(shortFen)) : 0;
     setRows((prev) => [
       ...prev,
-      { id: `p-${Date.now()}`, payMethod: nextMethod, amountYuan: remainYuan },
+      { id: `p-${prev.length + 1}-${nextMethod}`, payMethod: nextMethod, amountYuan: remainYuan },
     ]);
   };
 
-  const handleSubmit = async (): Promise<void> => {
+  const executeCheckout = async (grantToken?: string): Promise<void> => {
     if (submitting || doneResult) return;
-    setSubmitting(true);
+    if (usesCredit && !creditAccountId) {
+      message.warning('请先选择要挂账的赊账客户');
+      return;
+    }
+    if (usesBalance && cart.member?.hasPayPassword && !memberPayPassword.trim()) {
+      message.warning('该会员已开启储值支付密码保护，请输入支付密码');
+      return;
+    }
 
+    setSubmitting(true);
     const paymentsPayload = rows.map((r) => ({
       payMethod: r.payMethod,
       tenderedAmountFen: yuanToFen(r.amountYuan ?? 0),
@@ -142,20 +194,35 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
       cart,
       expectedPayableFen: calc.payableAmountFen,
       payments: paymentsPayload,
+      memberPayPassword: memberPayPassword.trim() || undefined,
+      creditAccountId: usesCredit ? creditAccountId : undefined,
+      grantToken,
     });
 
     setSubmitting(false);
-    if (!res.ok) {
-      playBeepError(enableSound);
-      showAppError(res.error);
+    if (res.ok) {
+      playBeepSuccess(enableSound);
+      setDoneResult(res.data);
       return;
     }
 
-    playBeepSuccess(enableSound);
-    setDoneResult(res.data);
+    if (res.error.code === 'PERMISSION_DENIED' && res.error.authRequirement?.canOverride) {
+      playBeepError(enableSound);
+      const auth = await requestSupervisorAuth({
+        title: '赊账/挂账收款店长授权',
+        requiredPermission: res.error.authRequirement.permission,
+        defaultReason: '收银台办理客户挂账消费',
+      });
+      if (auth) {
+        await executeCheckout(auth.grantToken);
+      }
+      return;
+    }
+
+    playBeepError(enableSound);
+    showAppError(res.error);
   };
 
-  // 结账已完成：展示大字找零 + 小票预览
   if (doneResult) {
     return (
       <Modal
@@ -232,7 +299,7 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
           {cart.isPractice && <Tag color="warning">练习模式（不入账、不扣库存）</Tag>}
         </Space>
       }
-      width={720}
+      width={760}
       maskClosable={false}
       onCancel={submitting ? undefined : onClose}
       footer={
@@ -245,7 +312,7 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
             size="large"
             loading={submitting}
             disabled={shortFen > 0}
-            onClick={() => void handleSubmit()}
+            onClick={() => void executeCheckout()}
             style={{
               background: '#16a34a',
               height: 50,
@@ -269,7 +336,7 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
           border: '1px solid #e2e8f0',
           borderRadius: 10,
           padding: '12px 16px',
-          marginBottom: 16,
+          marginBottom: 12,
         }}
       >
         <div>
@@ -300,20 +367,48 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
         </div>
       </div>
 
+      {/* 已绑定会员的储值/积分钱包提示条 */}
+      {cart.member && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={
+            <Space wrap>
+              <span>
+                会员 <strong>{cart.member.name}</strong> ({cart.member.levelName})
+              </span>
+              {cart.member.isBirthdayToday && <Tag color="magenta">今日生日特惠</Tag>}
+              <span>
+                储值可用：<strong>{fenToYuanString(cart.member.totalBalanceFen, true)}</strong>
+              </span>
+              <span>
+                积分：<strong>{cart.member.points}</strong>（最多可抵{' '}
+                {fenToYuanString(maxPointsRedeemFen, true)}）
+              </span>
+            </Space>
+          }
+        />
+      )}
+
       {/* 快捷支付方式选择条 */}
-      <div style={{ marginBottom: 14 }}>
+      <div style={{ marginBottom: 12 }}>
         <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-          1. 一键切换单一支付方式（微信/支付宝为顾客扫码后店员确认记账）：
+          1. 一键选择支付方式（储值/积分不足时自动拆分为组合支付）：
         </Typography.Text>
-        <Space wrap size={10}>
+        <Space wrap size={8}>
           {payMethods.map((pm) => {
+            const disabled =
+              (pm.code === 'balance' && (!cart.member || cart.member.totalBalanceFen <= 0)) ||
+              (pm.code === 'points' && (!cart.member || maxPointsRedeemFen <= 0));
             const active = rows.length === 1 && rows[0]?.payMethod === pm.code;
             return (
               <Button
                 key={pm.code}
                 size="large"
+                disabled={disabled}
                 type={active ? 'primary' : 'default'}
-                style={{ minWidth: 125, height: 46, fontWeight: 600 }}
+                style={{ minWidth: 108, height: 44, fontWeight: 600 }}
                 onClick={() => setSingleQuickMethod(pm.code)}
               >
                 {pm.name}
@@ -324,20 +419,24 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
       </div>
 
       {/* 现金快捷面额大按钮 */}
-      <div style={{ marginBottom: 14 }}>
-        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 6, fontSize: 13 }}>
-          现金快捷实收按钮：
-        </Typography.Text>
+      <div style={{ marginBottom: 12 }}>
         <Space wrap>
-          <Button onClick={() => setSingleQuickMethod('cash', calc.payableAmountFen)}>
+          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+            现金快捷实收：
+          </Typography.Text>
+          <Button size="small" onClick={() => setSingleQuickMethod('cash', calc.payableAmountFen)}>
             刚好 ({fenToYuanString(calc.payableAmountFen, true)})
           </Button>
-          <Button onClick={() => setSingleQuickMethod('cash', computeRoundUpFen(calc.payableAmountFen))}>
+          <Button
+            size="small"
+            onClick={() => setSingleQuickMethod('cash', computeRoundUpFen(calc.payableAmountFen))}
+          >
             凑整 ({fenToYuanString(computeRoundUpFen(calc.payableAmountFen), true)})
           </Button>
           {[1000, 2000, 5000, 10000].map((fen) => (
             <Button
               key={fen}
+              size="small"
               disabled={fen < calc.payableAmountFen && rows.length === 1}
               onClick={() => setSingleQuickMethod('cash', fen)}
             >
@@ -347,12 +446,19 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
         </Space>
       </div>
 
-      <Divider style={{ margin: '12px 0' }} />
+      <Divider style={{ margin: '10px 0' }} />
 
       {/* 实收明细与组合支付编辑区 */}
       <div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-          <Typography.Text strong>2. 收款金额明细（可添加多种方式组合支付）：</Typography.Text>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: 8,
+          }}
+        >
+          <Typography.Text strong>2. 收款金额明细（支持储值 + 积分 + 现金等任意组合）：</Typography.Text>
           <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={addComboRow}>
             添加组合支付方式
           </Button>
@@ -388,7 +494,7 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
                   )
                 }
                 onPressEnter={() => {
-                  if (shortFen === 0) void handleSubmit();
+                  if (shortFen === 0) void executeCheckout();
                 }}
               />
             </Col>
@@ -403,6 +509,39 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
             </Col>
           </Row>
         ))}
+
+        {/* 储值支付密码输入框（仅当会员设置了支付密码时显示） */}
+        {usesBalance && cart.member?.hasPayPassword && (
+          <div style={{ marginTop: 8, marginBottom: 8 }}>
+            <Input.Password
+              size="large"
+              prefix={<KeyOutlined />}
+              placeholder="该会员已启用储值安全密码，请让顾客输入支付密码"
+              value={memberPayPassword}
+              onChange={(e) => setMemberPayPassword(e.target.value)}
+              onPressEnter={() => {
+                if (shortFen === 0) void executeCheckout();
+              }}
+            />
+          </div>
+        )}
+
+        {/* 赊账挂账客户选择器 */}
+        {usesCredit && (
+          <div style={{ marginTop: 8, marginBottom: 8 }}>
+            <Select
+              size="large"
+              style={{ width: '100%' }}
+              placeholder="请选择本次赊账挂账的客户（无客户请先在后台会员中心新增）"
+              value={creditAccountId}
+              onChange={setCreditAccountId}
+              options={creditAccounts.map((a) => ({
+                value: a.id,
+                label: `${a.name}${a.phone ? ` (${a.phone})` : ''} · 当前欠款 ${fenToYuanString(a.balanceFen, true)}${a.creditLimitFen !== null ? ` / 限额 ${fenToYuanString(a.creditLimitFen, true)}` : ''}`,
+              }))}
+            />
+          </div>
+        )}
 
         {!hasCashRow && diffFen > 0 && (
           <Alert
