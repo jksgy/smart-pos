@@ -47,6 +47,7 @@ import { InventoryPage } from './InventoryPage';
 import { MembersPage } from './MembersPage';
 import { OrdersAndShiftsPage } from './OrdersAndShiftsPage';
 import { ProductsPage } from './ProductsPage';
+import { PromotionsPage } from './PromotionsPage';
 import { RolesPage } from './RolesPage';
 import { SettingsPage } from './SettingsPage';
 import { SuppliersPage } from './SuppliersPage';
@@ -106,6 +107,13 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     requiredPerm: 'member.view',
   },
   {
+    key: 'promotions',
+    label: '促销与优惠券管理',
+    group: '会员与营销',
+    icon: <GiftOutlined />,
+    requiredPerm: 'promotion.view',
+  },
+  {
     key: 'employees',
     label: '员工与登录记录',
     group: '员工与权限',
@@ -132,14 +140,6 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     group: '系统管理',
     icon: <AuditOutlined />,
     requiredPerm: 'report.audit_log.view',
-  },
-  {
-    key: 'promotions',
-    label: '促销营销引擎',
-    group: '后续阶段模块',
-    icon: <GiftOutlined />,
-    requiredPerm: 'promotion.view',
-    stageHint: '第 7 阶段开放：满减、满折、第二件半价、买赠、N元任选等 11 类促销规则',
   },
   {
     key: 'reports',
@@ -223,6 +223,8 @@ export const AdminLayoutPage: React.FC = () => {
         return <InventoryPage />;
       case 'members':
         return <MembersPage />;
+      case 'promotions':
+        return <PromotionsPage />;
       case 'employees':
         return <EmployeesPage />;
       case 'roles':

@@ -58,6 +58,16 @@ import {
   setStocktakeItemCountSchema,
 } from '@shared/validation/inventory-schemas';
 import {
+  createCouponsSchema,
+  listCouponsSchema,
+  listPromotionsSchema,
+  queryMemberPromoUsageSchema,
+  savePromotionSchema,
+  updatePromotionStatusSchema,
+  verifyCouponCodeSchema,
+  voidCouponSchema,
+} from '@shared/validation/promotion-schemas';
+import {
   memberPointsAdjustSchema,
   memberRechargeRefundSchema,
   memberRechargeSchema,
@@ -96,6 +106,7 @@ import { MemberService } from '../services/member-service';
 import { PosService } from '../services/pos-service';
 import { ProductExcelService } from '../services/product-excel-service';
 import { ProductService } from '../services/product-service';
+import { PromotionService } from '../services/promotion-service';
 import { PurchaseService } from '../services/purchase-service';
 import { RefundService } from '../services/refund-service';
 import { SettingService } from '../services/setting-service';
@@ -781,5 +792,70 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('credit:repayAccount', repayCreditAccountSchema, (input) => {
     return new CreditService().repayAccount(input);
+  });
+
+  // ==================== 8. 第 7 阶段：促销活动与代金券管理 ====================
+  registerIpc('promotion:getPosBootstrap', null, () => {
+    return new PromotionService().getPosPromoBootstrap();
+  });
+
+  registerIpc('promotion:memberUsage', queryMemberPromoUsageSchema, (input) => {
+    return new PromotionService().getMemberPromoUsage(input);
+  });
+
+  registerIpc('promotion:verifyCouponForPos', verifyCouponCodeSchema, (input) => {
+    return new PromotionService().verifyCouponForPos(input);
+  });
+
+  registerIpc('promotion:getConflictMode', null, () => {
+    return new PromotionService().getConflictMode();
+  });
+
+  registerIpc(
+    'promotion:setConflictMode',
+    z.object({ mode: z.enum(['best_saving', 'priority']) }),
+    (input) => {
+      return new PromotionService().setConflictMode(input.mode);
+    },
+  );
+
+  registerIpc('promotion:list', listPromotionsSchema, (input) => {
+    return new PromotionService().listPromotions(input);
+  });
+
+  registerIpc('promotion:save', savePromotionSchema, (input) => {
+    return new PromotionService().savePromotion(input);
+  });
+
+  registerIpc('promotion:updateStatus', updatePromotionStatusSchema, (input) => {
+    return new PromotionService().updatePromotionStatus(input);
+  });
+
+  registerIpc(
+    'promotion:duplicate',
+    z.object({ id: z.number().int().positive() }),
+    (input) => {
+      return new PromotionService().duplicatePromotion(input.id);
+    },
+  );
+
+  registerIpc(
+    'promotion:delete',
+    z.object({ id: z.number().int().positive() }),
+    (input) => {
+      return new PromotionService().deletePromotion(input.id);
+    },
+  );
+
+  registerIpc('coupon:list', listCouponsSchema, (input) => {
+    return new PromotionService().listCoupons(input);
+  });
+
+  registerIpc('coupon:create', createCouponsSchema, (input) => {
+    return new PromotionService().createCoupons(input);
+  });
+
+  registerIpc('coupon:void', voidCouponSchema, (input) => {
+    return new PromotionService().voidCoupon(input);
   });
 }

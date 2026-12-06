@@ -387,8 +387,26 @@ export class RefundService {
             .run();
         }
 
-        // 非练习单执行库存处理、会员回滚、班次累加与日汇总更新
+        // 非练习单执行库存处理、预制券退还（整单全退时）、会员回滚、班次累加与日汇总更新
         if (!isPractice) {
+          if (newOrderStatus === 'refunded') {
+            txCtx.db
+              .update(schema.coupon)
+              .set({
+                status: 'unused',
+                usedOrderId: null,
+                usedAt: null,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(schema.coupon.usedOrderId, orderRow.id),
+                  eq(schema.coupon.status, 'used'),
+                ),
+              )
+              .run();
+          }
+
           if (input.stockMode !== 'no_restock') {
             this.applyRefundStockMovement({
               db: txCtx.db,

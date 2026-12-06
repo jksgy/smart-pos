@@ -23,6 +23,8 @@ export interface DemoDataRegistry {
   skuIds: number[];
   memberIds: number[];
   quickGroupIds: number[];
+  promotionIds?: number[];
+  couponIds?: number[];
 }
 
 /** 根据商品中文名称自动生成拼音首字母助记码（如“可口可乐 500ml” -> "kkkl500ml"） */
@@ -606,6 +608,116 @@ export function seedDemoData(ctx: DbContext, operatorId: number): DemoDataRegist
         registry.memberIds.push(mRes.id);
       }
 
+      // 8.5 预置 3 条演示促销活动模板（默认 paused 状态，方便店长在后台一键开启体验）与 3 张演示预制代金券
+      registry.promotionIds = [];
+      registry.couponIds = [];
+
+      const demoPromos: Array<{
+        name: string;
+        type: string;
+        priority: number;
+        stackMode: string;
+        timeRanges: string | null;
+        rule: {
+          thresholdAmount?: number | null;
+          thresholdQty?: number | null;
+          discountAmount?: number | null;
+          discountBp?: number | null;
+          specialPrice?: number | null;
+          repeatable?: number;
+        };
+      }> = [
+        {
+          name: '全场满100元立减15元',
+          type: 'full_reduce',
+          priority: 100,
+          stackMode: 'exclusive',
+          timeRanges: null,
+          rule: { thresholdAmount: 10000, discountAmount: 1500, repeatable: 0 },
+        },
+        {
+          name: '精选好物第二件半价',
+          type: 'nth_discount',
+          priority: 80,
+          stackMode: 'exclusive',
+          timeRanges: null,
+          rule: { thresholdQty: 2000, discountBp: 5000, repeatable: 1 },
+        },
+        {
+          name: '晚间20:00后鲜食清货5折',
+          type: 'item_discount',
+          priority: 60,
+          stackMode: 'exclusive',
+          timeRanges: JSON.stringify([['20:00', '23:59']]),
+          rule: { discountBp: 5000, repeatable: 0 },
+        },
+      ];
+
+      for (const dp of demoPromos) {
+        const pIns = db
+          .insert(schema.promotion)
+          .values({
+            name: dp.name,
+            type: dp.type,
+            status: 'paused',
+            priority: dp.priority,
+            stackMode: dp.stackMode,
+            targetType: 'all',
+            weekdays: 127,
+            timeRanges: dp.timeRanges,
+            printName: dp.name,
+            remark: '系统预置演示活动模板，可在后台一键开启生效',
+            createdBy: operatorId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning({ id: schema.promotion.id })
+          .get();
+        registry.promotionIds.push(pIns.id);
+
+        db.insert(schema.promotionRule)
+          .values({
+            promotionId: pIns.id,
+            tier: 1,
+            thresholdAmount: dp.rule.thresholdAmount ?? null,
+            thresholdQty: dp.rule.thresholdQty ?? null,
+            discountAmount: dp.rule.discountAmount ?? null,
+            discountBp: dp.rule.discountBp ?? null,
+            specialPrice: dp.rule.specialPrice ?? null,
+            repeatable: dp.rule.repeatable ?? 0,
+          })
+          .run();
+
+        db.insert(schema.promotionScope)
+          .values({
+            promotionId: pIns.id,
+            scopeType: 'all',
+          })
+          .run();
+      }
+
+      const demoCoupons = [
+        { code: 'DEMO10', faceAmount: 1000, minAmount: 5000 },
+        { code: 'DEMO30', faceAmount: 3000, minAmount: 15000 },
+        { code: 'VIP888', faceAmount: 800, minAmount: 0 },
+      ];
+      for (const dc of demoCoupons) {
+        const cIns = db
+          .insert(schema.coupon)
+          .values({
+            code: dc.code,
+            faceAmount: dc.faceAmount,
+            minAmount: dc.minAmount,
+            status: 'unused',
+            createdBy: operatorId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning({ id: schema.coupon.id })
+          .get();
+        registry.couponIds.push(cIns.id);
+      }
+
       // 9. 记录演示数据 ID 清单，支持一键清理
       db.insert(schema.systemSetting)
         .values({
@@ -687,6 +799,18 @@ export function clearDemoData(
         db.update(schema.supplier)
           .set({ status: 0, deletedAt: now, updatedAt: now })
           .where(inArray(schema.supplier.id, registry.supplierIds))
+          .run();
+      }
+      if (registry.promotionIds && registry.promotionIds.length > 0) {
+        db.update(schema.promotion)
+          .set({ status: 'ended', updatedAt: now })
+          .where(inArray(schema.promotion.id, registry.promotionIds))
+          .run();
+      }
+      if (registry.couponIds && registry.couponIds.length > 0) {
+        db.update(schema.coupon)
+          .set({ status: 'void', updatedAt: now })
+          .where(inArray(schema.coupon.id, registry.couponIds))
           .run();
       }
 

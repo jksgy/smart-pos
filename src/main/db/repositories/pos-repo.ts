@@ -22,7 +22,7 @@ import { CatalogRepository } from './catalog-repo';
 export class PosRepository {
   constructor(private readonly db: DrizzleDb) {}
 
-  /** 获取当前启用的支付方式（第 6 阶段开放现金、记账、储值、积分抵现与挂账；代金券将在第 7 阶段开放） */
+  /** 获取当前启用的支付方式（第 7 阶段全量开放：现金、记账、储值、积分抵现、挂账与代金券） */
   listEnabledPayMethods(includeAccountKinds = false): PayMethodDTO[] {
     const rows = this.db
       .select()
@@ -34,7 +34,7 @@ export class PosRepository {
     return rows
       .filter((r) => {
         if (!includeAccountKinds) return r.kind === 'cash' || r.kind === 'record';
-        return r.kind !== 'coupon';
+        return true;
       })
       .map((r) => ({
         code: r.code,

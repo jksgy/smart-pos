@@ -29,6 +29,7 @@ import type {
   SuspendedOrderDTO,
 } from '@shared/types/pos';
 import type { PosSkuHitDTO } from '@shared/types/product';
+import type { ConflictResolutionMode, PromotionDefDTO } from '@shared/types/promotion';
 import { computeBizDate, formatSalesOrderNo, getShanghaiParts } from '@shared/utils/biz-date';
 import type {
   OpenShiftInput,
@@ -51,6 +52,11 @@ import * as schema from '../db/schema';
 import { toPinyinInitials } from '../db/seed';
 import { receiptPrintQueue } from '../hardware/printer/receipt-printer-service';
 import { productIndexCache } from './product-index-cache';
+import {
+  computeMemberPromoUsedQtyMapFromDb,
+  loadActivePromotionsFromDb,
+  readPromoConflictModeFromDb,
+} from './promotion-service';
 
 interface StockDeductUnit {
   targetSkuId: number;
@@ -62,13 +68,15 @@ interface StockDeductUnit {
 export class PosService {
   constructor(private readonly ctx: DbContext = getDbContext()) {}
 
-  /** 收银台初始化加载：支付方式、快捷商品面板、当班状态、未完成崩溃恢复购物车、挂单计数 */
+  /** 收银台初始化加载：支付方式、快捷商品面板、当班状态、未完成崩溃恢复购物车、挂单计数与生效促销 */
   getInitData(): {
     payMethods: PayMethodDTO[];
     quickGroups: QuickPanelGroupDTO[];
     activeShift: ActiveShiftDTO | null;
     restoredCart: CartSnapshot | null;
     suspendedCount: number;
+    activePromotions: PromotionDefDTO[];
+    conflictResolution: ConflictResolutionMode;
   } {
     const { session } = sessionManager.requirePermission('pos.access');
     const posRepo = new PosRepository(this.ctx.db);
@@ -98,6 +106,8 @@ export class PosService {
       activeShift,
       restoredCart: posRepo.getCurrentCart(session.terminal.id),
       suspendedCount: posRepo.countSuspendedOrders(session.terminal.id),
+      activePromotions: loadActivePromotionsFromDb(this.ctx.db),
+      conflictResolution: readPromoConflictModeFromDb(this.ctx.db),
     };
   }
 
@@ -155,11 +165,24 @@ export class PosService {
     }
 
     const settingRepo = new SettingRepository(this.ctx.db);
+    const activePromos = loadActivePromotionsFromDb(this.ctx.db);
+    const conflictResolution = readPromoConflictModeFromDb(this.ctx.db);
+    const memberPromoUsedQtyMap = input.cart.member
+      ? computeMemberPromoUsedQtyMapFromDb(this.ctx.db, input.cart.member.id, activePromos)
+      : undefined;
+
     const calc = calculateCart(
       input.cart.lines,
       input.cart.member,
       input.cart.orderAdjustment,
-      { roundingMode: settingRepo.getBusinessSettings().roundingMode },
+      {
+        roundingMode: settingRepo.getBusinessSettings().roundingMode,
+        promotions: activePromos,
+        appliedCoupons: input.cart.appliedCoupons,
+        nowMs: Date.now(),
+        conflictResolution,
+        memberPromoUsedQtyMap,
+      },
     );
 
     return runInTransaction(
@@ -473,12 +496,60 @@ export class PosService {
           });
         }
 
-        // 3. 主进程复算整单金额与优惠分摊，绝不信任客户端传来的汇总数字
+        // 3. 主进程加载生效促销、校验预制代金券可用性并复算整单金额与优惠分摊，绝不信任客户端传来的汇总数字
+        const activePromos = loadActivePromotionsFromDb(txCtx.db);
+        const conflictResolution = readPromoConflictModeFromDb(txCtx.db);
+        const memberPromoUsedQtyMap = input.cart.member
+          ? computeMemberPromoUsedQtyMapFromDb(txCtx.db, input.cart.member.id, activePromos)
+          : undefined;
+
+        const appliedCoupons = input.cart.appliedCoupons ?? [];
+        for (const cp of appliedCoupons) {
+          if (cp.couponId !== null) {
+            const cpRow = txCtx.db
+              .select()
+              .from(schema.coupon)
+              .where(eq(schema.coupon.id, cp.couponId))
+              .get();
+            if (!cpRow || cpRow.status !== 'unused') {
+              throw new AppError({
+                code: 'BUSINESS_RULE_VIOLATION',
+                message: `代金券「${cp.code}」不可用或已被核销`,
+              });
+            }
+            if (cpRow.validFrom !== null && now < cpRow.validFrom) {
+              throw new AppError({
+                code: 'BUSINESS_RULE_VIOLATION',
+                message: `代金券「${cp.code}」尚未生效`,
+              });
+            }
+            if (cpRow.validTo !== null && now > cpRow.validTo) {
+              throw new AppError({
+                code: 'BUSINESS_RULE_VIOLATION',
+                message: `代金券「${cp.code}」已过期失效`,
+              });
+            }
+          }
+        }
+
+        // 若前端快照更新时间在 60 秒正常结账交互窗口内，沿用快照判定时间消除跨分钟边界抖动；否则强制使用服务端最新时间
+        const evalNowMs =
+          input.cart.updatedAt > 0 && Math.abs(now - input.cart.updatedAt) <= 60_000
+            ? input.cart.updatedAt
+            : now;
+
         const calc = calculateCart(
           input.cart.lines,
           input.cart.member,
           input.cart.orderAdjustment,
-          { roundingMode: bizSettings.roundingMode },
+          {
+            roundingMode: bizSettings.roundingMode,
+            promotions: activePromos,
+            appliedCoupons,
+            nowMs: evalNowMs,
+            conflictResolution,
+            memberPromoUsedQtyMap,
+          },
         );
 
         if (calc.payableAmountFen !== input.expectedPayableFen) {
@@ -701,10 +772,10 @@ export class PosService {
             lineCount: calc.lineCount,
             totalQty: calc.totalQtyMilli,
             originalAmount: calc.originalAmountFen,
-            promoDiscount: 0,
+            promoDiscount: calc.promoDiscountFen,
             memberDiscount: calc.memberDiscountFen,
             manualDiscount: calc.manualDiscountFen,
-            couponDiscount: 0,
+            couponDiscount: calc.couponDiscountFen,
             roundingAmount: calc.roundingAmountFen,
             payableAmount: calc.payableAmountFen,
             paidAmount: payPlan.paidTotalTenderedFen,
@@ -850,31 +921,77 @@ export class PosService {
             .run();
         }
 
-        // 12. 写入优惠明细与整单优惠分摊表
+        // 12. 写入优惠明细与各商品行优惠分摊归因表，并原子核销已生效预制代金券
         for (const d of calc.discounts) {
           const insertedDisc = txCtx.db
             .insert(schema.salesOrderDiscount)
             .values({
               orderId,
               sourceType: d.sourceType,
-              promotionId: null,
+              promotionId: d.promotionId ?? null,
               name: d.name,
               amount: d.amountFen,
+              detail: d.couponCode ?? d.detail ?? null,
             })
             .returning({ id: schema.salesOrderDiscount.id })
             .get();
 
-          if (d.sourceType === 'manual_order') {
-            for (const l of calc.lines) {
-              if (l.allocDiscountFen > 0) {
+          if (d.lineAllocs && d.lineAllocs.length > 0) {
+            for (const la of d.lineAllocs) {
+              if (la.amountFen > 0) {
                 txCtx.db
                   .insert(schema.salesOrderDiscountAlloc)
                   .values({
                     discountId: insertedDisc.id,
                     orderId,
-                    lineNo: l.lineNo,
-                    amount: l.allocDiscountFen,
+                    lineNo: la.lineNo,
+                    amount: la.amountFen,
                   })
+                  .run();
+              }
+            }
+          }
+
+          if (!isPractice && d.sourceType === 'coupon' && d.couponId) {
+            txCtx.db
+              .update(schema.coupon)
+              .set({
+                status: 'used',
+                usedOrderId: orderId,
+                usedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(schema.coupon.id, d.couponId))
+              .run();
+          }
+        }
+
+        // 若支付行中选择了 coupon 支付方式且填写了预制代金券码，同步校验并核销该券
+        for (const p of payPlan.items) {
+          if (p.payMethod === 'coupon' && p.refNo) {
+            const cpCode = p.refNo.trim().toUpperCase();
+            const cpRow = txCtx.db
+              .select()
+              .from(schema.coupon)
+              .where(eq(schema.coupon.code, cpCode))
+              .get();
+            if (cpRow) {
+              if (cpRow.status !== 'unused') {
+                throw new AppError({
+                  code: 'BUSINESS_RULE_VIOLATION',
+                  message: `收款代金券「${cpCode}」已被使用或已作废`,
+                });
+              }
+              if (!isPractice) {
+                txCtx.db
+                  .update(schema.coupon)
+                  .set({
+                    status: 'used',
+                    usedOrderId: orderId,
+                    usedAt: now,
+                    updatedAt: now,
+                  })
+                  .where(eq(schema.coupon.id, cpRow.id))
                   .run();
               }
             }

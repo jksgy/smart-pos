@@ -52,6 +52,7 @@ import {
   RollbackOutlined,
   SwapOutlined,
   BellOutlined,
+  TagOutlined,
 } from '@ant-design/icons';
 import { bpToFoldString, fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
 import { hasPermission } from '@shared/permissions';
@@ -59,6 +60,7 @@ import { calculateCart } from '@shared/pricing/cart-calculator';
 import type { PosSkuHitDTO } from '@shared/types/product';
 import type { StockAlertDigestDTO } from '@shared/types/inventory';
 import { formatDateTime } from '@shared/utils/biz-date';
+import { generateUuidV7 } from '@shared/utils/uuid';
 import { invokeIpc, showAppError } from '../../api/ipc-client';
 import { useHasPermission } from '../../components/PermissionGuard';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
@@ -93,14 +95,19 @@ export const PosWorkspacePage: React.FC = () => {
   const selectedLineId = usePosCartStore((s) => s.selectedLineId);
   const member = usePosCartStore((s) => s.member);
   const orderAdjustment = usePosCartStore((s) => s.orderAdjustment);
+  const appliedCoupons = usePosCartStore((s) => s.appliedCoupons);
   const isPractice = usePosCartStore((s) => s.isPractice);
   const payMethods = usePosCartStore((s) => s.payMethods);
   const quickGroups = usePosCartStore((s) => s.quickGroups);
   const activeShift = usePosCartStore((s) => s.activeShift);
   const suspendedCount = usePosCartStore((s) => s.suspendedCount);
   const restoredBanner = usePosCartStore((s) => s.restoredBanner);
+  const activePromotions = usePosCartStore((s) => s.activePromotions);
+  const conflictResolution = usePosCartStore((s) => s.conflictResolution);
+  const memberPromoUsedQtyMap = usePosCartStore((s) => s.memberPromoUsedQtyMap);
 
   const initPosData = usePosCartStore((s) => s.initPosData);
+  const refreshPromotions = usePosCartStore((s) => s.refreshPromotions);
   const dismissRestoredBanner = usePosCartStore((s) => s.dismissRestoredBanner);
   const setActiveShift = usePosCartStore((s) => s.setActiveShift);
   const setSuspendedCount = usePosCartStore((s) => s.setSuspendedCount);
@@ -116,6 +123,8 @@ export const PosWorkspacePage: React.FC = () => {
   const removeLine = usePosCartStore((s) => s.removeLine);
   const setMember = usePosCartStore((s) => s.setMember);
   const setOrderAdjustment = usePosCartStore((s) => s.setOrderAdjustment);
+  const addAppliedCoupon = usePosCartStore((s) => s.addAppliedCoupon);
+  const removeAppliedCoupon = usePosCartStore((s) => s.removeAppliedCoupon);
   const setPracticeMode = usePosCartStore((s) => s.setPracticeMode);
   const loadSnapshot = usePosCartStore((s) => s.loadSnapshot);
   const clearCartAndNewId = usePosCartStore((s) => s.clearCartAndNewId);
@@ -172,17 +181,42 @@ export const PosWorkspacePage: React.FC = () => {
   const [stockAlertDigest, setStockAlertDigest] = useState<StockAlertDigestDTO | null>(null);
   const [stockAlertModalOpen, setStockAlertModalOpen] = useState(false);
 
+  // 第 7 阶段：代金券/优惠券核销弹窗状态
+  const [couponModalOpen, setCouponModalOpen] = useState(false);
+  const [couponInputCode, setCouponInputCode] = useState('');
+  const [manualCouponYuan, setManualCouponYuan] = useState('');
+  const [verifyingCoupon, setVerifyingCoupon] = useState(false);
+
   const scanInputRef = useRef<InputRef>(null);
   const searchInputRef = useRef<InputRef>(null);
   const priceQueryInputRef = useRef<InputRef>(null);
+  const couponCodeInputRef = useRef<InputRef>(null);
 
-  // 实时纯函数计价结果（100 行商品耗时 < 0.2ms）
+  // 按分钟对齐时间戳，避免每秒跳动触发无意义的促销复算，同时跨时段（如 20:00 清货）准时切换
+  const minuteAlignedMs = Math.floor(nowMs / 60000) * 60000;
+
+  // 实时纯函数计价 + 促销引擎 + 代金券分摊结果（100 行商品耗时 < 0.5ms）
   const calc = useMemo(
     () =>
       calculateCart(lines, member, orderAdjustment, {
         roundingMode: businessSettings.roundingMode,
+        promotions: activePromotions,
+        appliedCoupons,
+        nowMs: minuteAlignedMs,
+        conflictResolution,
+        memberPromoUsedQtyMap,
       }),
-    [lines, member, orderAdjustment, businessSettings.roundingMode],
+    [
+      lines,
+      member,
+      orderAdjustment,
+      businessSettings.roundingMode,
+      activePromotions,
+      appliedCoupons,
+      minuteAlignedMs,
+      conflictResolution,
+      memberPromoUsedQtyMap,
+    ],
   );
 
   const selectedRawLine = useMemo(
@@ -414,7 +448,8 @@ export const PosWorkspacePage: React.FC = () => {
     helpOpen ||
     drawerModalOpen ||
     pwdModalOpen ||
-    stockAlertModalOpen;
+    stockAlertModalOpen ||
+    couponModalOpen;
 
   useBarcodeScanner({
     enabled: Boolean(session && !session.locked && !anyModalOpen),
@@ -870,6 +905,11 @@ export const PosWorkspacePage: React.FC = () => {
                     <span style={{ fontWeight: 600 }}>
                       {line.isGift && <Tag color="magenta">赠</Tag>}
                       {line.productName}
+                      {line.lineDiscountLabel && !line.isGift && (
+                        <Tag color="orange" style={{ marginLeft: 6, fontSize: 11 }}>
+                          {line.lineDiscountLabel}
+                        </Tag>
+                      )}
                     </span>
                     <span style={{ fontSize: 12 }}>{line.specText || '-'}</span>
                     <span style={{ textAlign: 'right' }}>
@@ -907,6 +947,45 @@ export const PosWorkspacePage: React.FC = () => {
               })
             )}
           </div>
+
+          {/* 实时促销凑单与买赠领赠品提醒条 */}
+          {calc.promoHints.length > 0 && (
+            <div
+              style={{
+                padding: '6px 14px',
+                borderTop: '1px solid var(--pos-border)',
+                background: isDark ? '#1e293b' : '#fffbeb',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 6,
+              }}
+            >
+              <Space size={8} wrap>
+                <GiftOutlined style={{ color: '#d97706' }} />
+                {calc.promoHints.slice(0, 2).map((h) => (
+                  <Space key={h.promotionId} size={4}>
+                    <Tag color={h.kind === 'gift_available' ? 'success' : 'gold'} style={{ margin: 0 }}>
+                      {h.message}
+                    </Tag>
+                    {h.kind === 'gift_available' && h.giftBarcode && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        onClick={() => void handleBarcodeOrKeywordSubmit(h.giftBarcode!)}
+                      >
+                        一键扫入赠品
+                      </Button>
+                    )}
+                  </Space>
+                ))}
+              </Space>
+              <Button size="small" type="link" onClick={() => void refreshPromotions()}>
+                刷新活动
+              </Button>
+            </div>
+          )}
 
           {/* 选中商品行快捷触控操作栏 + 已享优惠明细条 */}
           {selectedRawLine && (
@@ -1188,6 +1267,26 @@ export const PosWorkspacePage: React.FC = () => {
               <button type="button" className="pos-touch-btn" onClick={() => setHelpOpen(true)}>
                 <span><QuestionCircleOutlined /> 快捷键帮助</span>
                 <span className="pos-hotkey-badge">{hotkeys.help}</span>
+              </button>
+
+              <button
+                type="button"
+                className="pos-touch-btn pos-touch-btn-warn"
+                disabled={lines.length === 0}
+                onClick={() => {
+                  setCouponInputCode('');
+                  setManualCouponYuan('');
+                  setCouponModalOpen(true);
+                  setTimeout(() => couponCodeInputRef.current?.focus(), 60);
+                }}
+              >
+                <span>
+                  <TagOutlined /> 优惠券核销{' '}
+                  {appliedCoupons.length > 0 && (
+                    <Badge count={appliedCoupons.length} style={{ marginLeft: 4 }} />
+                  )}
+                </span>
+                <span className="pos-hotkey-badge">预制券码 / 手工券</span>
               </button>
             </div>
 
@@ -1685,6 +1784,183 @@ export const PosWorkspacePage: React.FC = () => {
             <Input.Password size="large" />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        open={couponModalOpen}
+        title="代金券 / 优惠券核销"
+        onCancel={() => setCouponModalOpen(false)}
+        footer={
+          <Button type="primary" onClick={() => setCouponModalOpen(false)}>
+            完成 (Esc)
+          </Button>
+        }
+        width={540}
+      >
+        <div style={{ marginBottom: 14 }}>
+          <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+            方式一：扫描或输入后台预制代金券码（自动校验面额、门槛与有效期）
+          </Typography.Text>
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              ref={couponCodeInputRef}
+              size="large"
+              placeholder="请扫描或输入代金券码（如 CP88888888）"
+              value={couponInputCode}
+              onChange={(e) => setCouponInputCode(e.target.value)}
+              onPressEnter={() => {
+                const code = couponInputCode.trim();
+                if (!code) return;
+                setVerifyingCoupon(true);
+                void invokeIpc('promotion:verifyCouponForPos', {
+                  code,
+                  currentSubtotalFen: calc.beforeRoundingFen + calc.couponDiscountFen,
+                }).then((res) => {
+                  setVerifyingCoupon(false);
+                  if (!res.ok) {
+                    playBeepError(businessSettings.enableSound);
+                    showAppError(res.error);
+                    return;
+                  }
+                  playBeepSuccess(businessSettings.enableSound);
+                  addAppliedCoupon(res.data);
+                  setCouponInputCode('');
+                  message.success(`已应用优惠券：${res.data.name}`);
+                });
+              }}
+            />
+            <Button
+              size="large"
+              type="primary"
+              loading={verifyingCoupon}
+              onClick={() => {
+                const code = couponInputCode.trim();
+                if (!code) {
+                  message.warning('请输入代金券码');
+                  return;
+                }
+                setVerifyingCoupon(true);
+                void invokeIpc('promotion:verifyCouponForPos', {
+                  code,
+                  currentSubtotalFen: calc.beforeRoundingFen + calc.couponDiscountFen,
+                }).then((res) => {
+                  setVerifyingCoupon(false);
+                  if (!res.ok) {
+                    playBeepError(businessSettings.enableSound);
+                    showAppError(res.error);
+                    return;
+                  }
+                  playBeepSuccess(businessSettings.enableSound);
+                  addAppliedCoupon(res.data);
+                  setCouponInputCode('');
+                  message.success(`已应用优惠券：${res.data.name}`);
+                });
+              }}
+            >
+              校验用券
+            </Button>
+          </Space.Compact>
+        </div>
+
+        <div style={{ marginBottom: 14 }}>
+          <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+            方式二：手工录入纸质优惠券立减面额（需打折权限或店长授权）
+          </Typography.Text>
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              size="large"
+              prefix="¥"
+              placeholder="输入立减面额（元），如 5.00"
+              value={manualCouponYuan}
+              onChange={(e) => setManualCouponYuan(e.target.value)}
+            />
+            <Button
+              size="large"
+              onClick={async () => {
+                let faceFen = 0;
+                try {
+                  faceFen = yuanToFen(manualCouponYuan);
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : '金额格式不正确');
+                  return;
+                }
+                if (faceFen <= 0) {
+                  message.warning('手工券面额必须大于 0');
+                  return;
+                }
+
+                let authorizerId: number | null = null;
+                if (!hasPermission(session.permissions, 'pos.discount', session.isOwner)) {
+                  const auth = await requestSupervisorAuth({
+                    title: `手工录入优惠券减免 ¥${fenToYuanString(faceFen)}`,
+                    requiredPermission: 'pos.discount',
+                    defaultReason: '核销纸质活动优惠券',
+                  });
+                  if (!auth) return;
+                  authorizerId = auth.authorizerId;
+                }
+
+                const manualCode = `MANUAL-${generateUuidV7().slice(-6).toUpperCase()}`;
+                addAppliedCoupon({
+                  couponId: null,
+                  code: manualCode,
+                  name: `手工优惠券(¥${fenToYuanString(faceFen)})`,
+                  faceAmountFen: faceFen,
+                  minAmountFen: 0,
+                  isManual: true,
+                  authorizerId,
+                });
+                setManualCouponYuan('');
+                playBeepSuccess(businessSettings.enableSound);
+                message.success(`已添加手工优惠券 ¥${fenToYuanString(faceFen)}`);
+              }}
+            >
+              应用手工券
+            </Button>
+          </Space.Compact>
+        </div>
+
+        {appliedCoupons.length > 0 && (
+          <div>
+            <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+              本单已应用的优惠券（结账时自动按比例分摊并核销）：
+            </Typography.Text>
+            <Space direction="vertical" style={{ width: '100%' }}>
+              {appliedCoupons.map((cp) => (
+                <div
+                  key={cp.code}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '8px 12px',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: 6,
+                  }}
+                >
+                  <div>
+                    <Tag color={cp.isManual ? 'orange' : 'blue'}>{cp.code}</Tag>
+                    <Typography.Text strong>{cp.name}</Typography.Text>
+                    {cp.minAmountFen > 0 && (
+                      <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+                        (满 ¥{fenToYuanString(cp.minAmountFen)} 可用)
+                      </Typography.Text>
+                    )}
+                  </div>
+                  <Button
+                    size="small"
+                    danger
+                    type="link"
+                    onClick={() => removeAppliedCoupon(cp.code)}
+                  >
+                    移除
+                  </Button>
+                </div>
+              ))}
+            </Space>
+          </div>
+        )}
       </Modal>
 
       <Modal

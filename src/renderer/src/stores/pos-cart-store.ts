@@ -13,6 +13,11 @@ import type {
   QuickPanelGroupDTO,
 } from '@shared/types/pos';
 import type { PosSkuHitDTO } from '@shared/types/product';
+import type {
+  AppliedCouponDTO,
+  ConflictResolutionMode,
+  PromotionDefDTO,
+} from '@shared/types/promotion';
 import { generateUuidV7 } from '@shared/utils/uuid';
 import { invokeIpc } from '../api/ipc-client';
 
@@ -35,6 +40,7 @@ interface PosCartState {
   selectedLineId: string | null;
   member: CartMemberSnapshot | null;
   orderAdjustment: OrderLevelManualAdjustment;
+  appliedCoupons: AppliedCouponDTO[];
   isPractice: boolean;
   remark: string;
 
@@ -44,7 +50,13 @@ interface PosCartState {
   suspendedCount: number;
   restoredBanner: boolean;
 
+  /** 第 7 阶段：实时生效的促销活动列表、冲突决策策略与会员限购已用配额 */
+  activePromotions: PromotionDefDTO[];
+  conflictResolution: ConflictResolutionMode;
+  memberPromoUsedQtyMap: Record<number, number>;
+
   initPosData: () => Promise<void>;
+  refreshPromotions: () => Promise<void>;
   dismissRestoredBanner: () => void;
   setActiveShift: (shift: ActiveShiftDTO | null) => void;
   setSuspendedCount: (cnt: number) => void;
@@ -72,6 +84,8 @@ interface PosCartState {
 
   setMember: (member: CartMemberSnapshot | null) => void;
   setOrderAdjustment: (adj: OrderLevelManualAdjustment) => void;
+  addAppliedCoupon: (coupon: AppliedCouponDTO) => void;
+  removeAppliedCoupon: (code: string) => void;
   setPracticeMode: (flag: boolean) => void;
 
   loadSnapshot: (snapshot: CartSnapshot) => void;
@@ -86,9 +100,22 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
       lines: s.lines,
       member: s.member,
       orderAdjustment: s.orderAdjustment,
+      appliedCoupons: s.appliedCoupons,
       isPractice: s.isPractice,
       remark: s.remark,
       updatedAt: Date.now(),
+    });
+  };
+
+  const fetchMemberUsage = (memberId: number | null): void => {
+    if (!memberId) {
+      set({ memberPromoUsedQtyMap: {} });
+      return;
+    }
+    void invokeIpc('promotion:memberUsage', { memberId }).then((res) => {
+      if (res.ok && get().member?.id === memberId) {
+        set({ memberPromoUsedQtyMap: res.data });
+      }
     });
   };
 
@@ -98,6 +125,7 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
     selectedLineId: null,
     member: null,
     orderAdjustment: { mode: 'none' },
+    appliedCoupons: [],
     isPractice: false,
     remark: '',
 
@@ -107,10 +135,22 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
     suspendedCount: 0,
     restoredBanner: false,
 
+    activePromotions: [],
+    conflictResolution: 'best_saving',
+    memberPromoUsedQtyMap: {},
+
     initPosData: async () => {
       const res = await invokeIpc('pos:getInitData');
       if (!res.ok) return;
-      const { payMethods, quickGroups, activeShift, restoredCart, suspendedCount } = res.data;
+      const {
+        payMethods,
+        quickGroups,
+        activeShift,
+        restoredCart,
+        suspendedCount,
+        activePromotions,
+        conflictResolution,
+      } = res.data;
 
       if (restoredCart && restoredCart.lines.length > 0 && get().lines.length === 0) {
         set({
@@ -118,17 +158,39 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
           quickGroups,
           activeShift,
           suspendedCount,
+          activePromotions,
+          conflictResolution,
           cartId: restoredCart.cartId,
           lines: restoredCart.lines,
           selectedLineId: restoredCart.lines[restoredCart.lines.length - 1]?.lineId ?? null,
           member: restoredCart.member,
           orderAdjustment: restoredCart.orderAdjustment,
+          appliedCoupons: restoredCart.appliedCoupons ?? [],
           isPractice: restoredCart.isPractice,
           remark: restoredCart.remark,
           restoredBanner: true,
         });
+        fetchMemberUsage(restoredCart.member?.id ?? null);
       } else {
-        set({ payMethods, quickGroups, activeShift, suspendedCount });
+        set({
+          payMethods,
+          quickGroups,
+          activeShift,
+          suspendedCount,
+          activePromotions,
+          conflictResolution,
+        });
+        fetchMemberUsage(get().member?.id ?? null);
+      }
+    },
+
+    refreshPromotions: async () => {
+      const res = await invokeIpc('promotion:getPosBootstrap');
+      if (res.ok) {
+        set({
+          activePromotions: res.data.promotions,
+          conflictResolution: res.data.conflictResolution,
+        });
       }
     },
 
@@ -143,6 +205,7 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
         lines: s.lines,
         member: s.member,
         orderAdjustment: s.orderAdjustment,
+        appliedCoupons: s.appliedCoupons,
         isPractice: s.isPractice,
         remark: s.remark,
         updatedAt: Date.now(),
@@ -333,11 +396,29 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
 
     setMember: (member) => {
       set({ member });
+      fetchMemberUsage(member?.id ?? null);
       persistCurrent();
     },
 
     setOrderAdjustment: (orderAdjustment) => {
       set({ orderAdjustment });
+      persistCurrent();
+    },
+
+    addAppliedCoupon: (coupon) => {
+      set((s) => {
+        const key = coupon.code.trim().toUpperCase();
+        const filtered = s.appliedCoupons.filter((c) => c.code.trim().toUpperCase() !== key);
+        return { appliedCoupons: [...filtered, coupon] };
+      });
+      persistCurrent();
+    },
+
+    removeAppliedCoupon: (code) => {
+      const key = code.trim().toUpperCase();
+      set((s) => ({
+        appliedCoupons: s.appliedCoupons.filter((c) => c.code.trim().toUpperCase() !== key),
+      }));
       persistCurrent();
     },
 
@@ -353,9 +434,11 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
         selectedLineId: snapshot.lines[snapshot.lines.length - 1]?.lineId ?? null,
         member: snapshot.member,
         orderAdjustment: snapshot.orderAdjustment,
+        appliedCoupons: snapshot.appliedCoupons ?? [],
         isPractice: snapshot.isPractice,
         remark: snapshot.remark,
       });
+      fetchMemberUsage(snapshot.member?.id ?? null);
       persistCurrent();
     },
 
@@ -367,6 +450,8 @@ export const usePosCartStore = create<PosCartState>((set, get) => {
         selectedLineId: null,
         member: null,
         orderAdjustment: { mode: 'none' },
+        appliedCoupons: [],
+        memberPromoUsedQtyMap: {},
         remark: '',
         restoredBanner: false,
       });

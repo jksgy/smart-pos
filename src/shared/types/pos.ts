@@ -3,6 +3,12 @@
  */
 
 import type { RoundingMode } from '../money';
+import type {
+  AppliedCouponDTO,
+  ConflictResolutionMode,
+  PromoHintDTO,
+  PromotionDefDTO,
+} from './promotion';
 
 export type CartItemType = 'normal' | 'weighted' | 'combo' | 'temp' | 'service';
 
@@ -83,11 +89,17 @@ export interface CartCalculatedLine extends CartLineInput {
   finalAmountFen: number;
 }
 
-/** 整单优惠明细项（用于收银台展示与小票打印） */
+/** 整单优惠明细项（用于收银台展示、落库追溯与小票打印） */
 export interface CartDiscountItem {
-  sourceType: 'member' | 'manual_item' | 'manual_order' | 'rounding';
+  sourceType: 'promotion' | 'coupon' | 'member' | 'manual_item' | 'manual_order' | 'rounding';
   name: string;
   amountFen: number;
+  promotionId?: number | null;
+  couponId?: number | null;
+  couponCode?: string | null;
+  detail?: string;
+  /** 本条优惠按比例或归属分摊到各商品行的明细（用于退货与促销报表精准归因） */
+  lineAllocs?: Array<{ lineNo: number; amountFen: number }>;
 }
 
 /** 购物车整单手工调价配置（整单打折 或 整单议价二选一） */
@@ -111,10 +123,14 @@ export interface CartCalculationResult {
   displayPieceCount: number;
   /** 原零售价合计（分） */
   originalAmountFen: number;
+  /** 促销活动带来的总优惠（分，含单品/组合级促销与整单满减/满折） */
+  promoDiscountFen: number;
   /** 会员价与会员等级折扣带来的总优惠（分） */
   memberDiscountFen: number;
   /** 手工改价/单品折/赠品/整单折/整单议价带来的总优惠（分） */
   manualDiscountFen: number;
+  /** 代金券/优惠券抵扣带来的总优惠（分） */
+  couponDiscountFen: number;
   /** 抹零前应收金额（分） */
   beforeRoundingFen: number;
   /** 抹零减免金额（分，正数表示少收，四舍五入五入时可为负） */
@@ -124,6 +140,8 @@ export interface CartCalculationResult {
   /** 整单总优惠合计（不含五入负抹零） */
   totalSavedFen: number;
   discounts: CartDiscountItem[];
+  /** 收银台实时凑单与买赠提醒 */
+  promoHints: PromoHintDTO[];
 }
 
 /** 实时持久化与挂单保存的完整购物车快照 */
@@ -133,6 +151,8 @@ export interface CartSnapshot {
   lines: CartLineInput[];
   member: CartMemberSnapshot | null;
   orderAdjustment: OrderLevelManualAdjustment;
+  /** 当前购物车已绑定的优惠券/代金券列表（可选，兼容历史挂单快照） */
+  appliedCoupons?: AppliedCouponDTO[];
   isPractice: boolean;
   remark: string;
   updatedAt: number;
@@ -280,4 +300,14 @@ export interface CheckoutResultDTO {
 
 export interface CalculateCartOptions {
   roundingMode: RoundingMode;
+  /** 当前配置中的促销活动列表（纯函数入参，可选） */
+  promotions?: readonly PromotionDefDTO[];
+  /** 当前购物车应用的优惠券/代金券（若未在 CartSnapshot 上也可从此传入，可选） */
+  appliedCoupons?: readonly AppliedCouponDTO[];
+  /** 当前判定时间戳（毫秒，纯函数由外部传入，默认取 0 时不限制起止时间或取传入值） */
+  nowMs?: number;
+  /** 同商品命中多个互斥促销时的决策策略：默认 best_saving（自动取对顾客最优惠方案） */
+  conflictResolution?: ConflictResolutionMode;
+  /** 当前绑定会员在各促销活动已享受的数量（千分位，key = promotionId，用于校验 limitPerMemberMilli） */
+  memberPromoUsedQtyMap?: Readonly<Record<number, number>>;
 }

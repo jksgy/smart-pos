@@ -53,11 +53,22 @@ export const orderAdjustmentSchema = z.object({
   reason: z.string().max(100).optional(),
 });
 
+export const appliedCouponSchema = z.object({
+  couponId: z.number().int().positive().nullable(),
+  code: z.string().trim().min(1).max(40),
+  name: z.string().trim().min(1).max(60),
+  faceAmountFen: z.number().int().min(1),
+  minAmountFen: z.number().int().min(0).default(0),
+  isManual: z.boolean().default(false),
+  authorizerId: z.number().int().positive().nullable().optional(),
+});
+
 export const cartSnapshotSchema = z.object({
   cartId: z.string().min(8),
   lines: z.array(cartLineInputSchema),
   member: cartMemberSnapshotSchema.nullable().default(null),
   orderAdjustment: orderAdjustmentSchema.default({ mode: 'none' }),
+  appliedCoupons: z.array(appliedCouponSchema).optional(),
   isPractice: z.boolean().default(false),
   remark: z.string().max(200).default(''),
   updatedAt: z.number().int(),

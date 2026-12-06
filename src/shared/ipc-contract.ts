@@ -77,6 +77,22 @@ import type {
   RechargeRuleDTO,
 } from './types/member';
 import type {
+  AppliedCouponDTO,
+  ConflictResolutionMode,
+  CouponDTO,
+  PromotionDefDTO,
+} from './types/promotion';
+import type {
+  CreateCouponsInput,
+  ListCouponsInput,
+  ListPromotionsInput,
+  QueryMemberPromoUsageInput,
+  SavePromotionInput,
+  UpdatePromotionStatusInput,
+  VerifyCouponCodeInput,
+  VoidCouponInput,
+} from './validation/promotion-schemas';
+import type {
   MemberPointsAdjustInput,
   MemberRechargeInput,
   MemberRechargeRefundInput,
@@ -251,6 +267,8 @@ export interface IpcContractMap {
       activeShift: ActiveShiftDTO | null;
       restoredCart: CartSnapshot | null;
       suspendedCount: number;
+      activePromotions: PromotionDefDTO[];
+      conflictResolution: ConflictResolutionMode;
     };
   };
   'pos:openShift': { req: OpenShiftInput; res: ActiveShiftDTO };
@@ -354,6 +372,37 @@ export interface IpcContractMap {
   'credit:saveAccount': { req: SaveCreditAccountInput; res: CreditAccountDTO };
   'credit:listLedgers': { req: { creditAccountId?: number }; res: CreditLedgerDTO[] };
   'credit:repayAccount': { req: RepayCreditAccountInput; res: CreditAccountDTO };
+
+  // ==================== 第 7 阶段：促销营销引擎与预制代金券 ====================
+  'promotion:getPosBootstrap': {
+    req: void;
+    res: { promotions: PromotionDefDTO[]; conflictResolution: ConflictResolutionMode };
+  };
+  'promotion:memberUsage': {
+    req: QueryMemberPromoUsageInput;
+    res: Record<number, number>;
+  };
+  'promotion:verifyCouponForPos': {
+    req: VerifyCouponCodeInput;
+    res: AppliedCouponDTO;
+  };
+  'promotion:getConflictMode': { req: void; res: { mode: ConflictResolutionMode } };
+  'promotion:setConflictMode': {
+    req: { mode: ConflictResolutionMode };
+    res: { mode: ConflictResolutionMode };
+  };
+  'promotion:list': { req: ListPromotionsInput; res: PromotionDefDTO[] };
+  'promotion:save': { req: SavePromotionInput; res: PromotionDefDTO };
+  'promotion:updateStatus': { req: UpdatePromotionStatusInput; res: PromotionDefDTO };
+  'promotion:duplicate': { req: { id: number }; res: PromotionDefDTO };
+  'promotion:delete': { req: { id: number }; res: { deleted: true } };
+
+  'coupon:list': { req: ListCouponsInput; res: { items: CouponDTO[]; total: number } };
+  'coupon:create': {
+    req: CreateCouponsInput;
+    res: { createdCount: number; codes: string[] };
+  };
+  'coupon:void': { req: VoidCouponInput; res: { voided: true } };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -486,6 +535,19 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'credit:saveAccount',
   'credit:listLedgers',
   'credit:repayAccount',
+  'promotion:getPosBootstrap',
+  'promotion:memberUsage',
+  'promotion:verifyCouponForPos',
+  'promotion:getConflictMode',
+  'promotion:setConflictMode',
+  'promotion:list',
+  'promotion:save',
+  'promotion:updateStatus',
+  'promotion:duplicate',
+  'promotion:delete',
+  'coupon:list',
+  'coupon:create',
+  'coupon:void',
 ] as const;
 
 export interface PosBridgeApi {

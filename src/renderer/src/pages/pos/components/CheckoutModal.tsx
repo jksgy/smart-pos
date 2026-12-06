@@ -42,6 +42,7 @@ interface PaymentDraftRow {
   id: string;
   payMethod: string;
   amountYuan: number;
+  refNo?: string;
 }
 
 interface CheckoutModalProps {
@@ -188,6 +189,7 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
     const paymentsPayload = rows.map((r) => ({
       payMethod: r.payMethod,
       tenderedAmountFen: yuanToFen(r.amountYuan ?? 0),
+      refNo: r.refNo?.trim() || undefined,
     }));
 
     const res = await invokeIpc('pos:checkout', {
@@ -465,49 +467,104 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
         </div>
 
         {rows.map((r, idx) => (
-          <Row gutter={12} key={r.id} style={{ marginBottom: 10 }} align="middle">
-            <Col span={9}>
-              <Select
-                size="large"
-                style={{ width: '100%' }}
-                value={r.payMethod}
-                onChange={(val) =>
-                  setRows((prev) =>
-                    prev.map((item, i) => (i === idx ? { ...item, payMethod: val } : item)),
-                  )
-                }
-                options={payMethods.map((m) => ({ value: m.code, label: m.name }))}
-              />
-            </Col>
-            <Col span={12}>
-              <InputNumber
-                autoFocus={idx === 0}
-                size="large"
-                min={0}
-                precision={2}
-                addonBefore="实收 ¥"
-                style={{ width: '100%' }}
-                value={r.amountYuan}
-                onChange={(val) =>
-                  setRows((prev) =>
-                    prev.map((item, i) => (i === idx ? { ...item, amountYuan: val ?? 0 } : item)),
-                  )
-                }
-                onPressEnter={() => {
-                  if (shortFen === 0) void executeCheckout();
-                }}
-              />
-            </Col>
-            <Col span={3}>
-              {rows.length > 1 && (
-                <Button
-                  danger
-                  icon={<DeleteOutlined />}
-                  onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+          <div key={r.id} style={{ marginBottom: 10 }}>
+            <Row gutter={12} align="middle">
+              <Col span={9}>
+                <Select
+                  size="large"
+                  style={{ width: '100%' }}
+                  value={r.payMethod}
+                  onChange={(val) =>
+                    setRows((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, payMethod: val } : item)),
+                    )
+                  }
+                  options={payMethods.map((m) => ({ value: m.code, label: m.name }))}
                 />
-              )}
-            </Col>
-          </Row>
+              </Col>
+              <Col span={12}>
+                <InputNumber
+                  autoFocus={idx === 0}
+                  size="large"
+                  min={0}
+                  precision={2}
+                  addonBefore="实收 ¥"
+                  style={{ width: '100%' }}
+                  value={r.amountYuan}
+                  onChange={(val) =>
+                    setRows((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, amountYuan: val ?? 0 } : item)),
+                    )
+                  }
+                  onPressEnter={() => {
+                    if (shortFen === 0) void executeCheckout();
+                  }}
+                />
+              </Col>
+              <Col span={3}>
+                {rows.length > 1 && (
+                  <Button
+                    danger
+                    icon={<DeleteOutlined />}
+                    onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                )}
+              </Col>
+            </Row>
+
+            {r.payMethod === 'coupon' && (
+              <Row gutter={8} style={{ marginTop: 6 }}>
+                <Col span={16}>
+                  <Input
+                    placeholder="可选：扫描或输入预制代金券码（纸质不记名券可留空）"
+                    value={r.refNo ?? ''}
+                    onChange={(e) =>
+                      setRows((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, refNo: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                </Col>
+                <Col span={8}>
+                  <Button
+                    block
+                    onClick={() => {
+                      const code = (r.refNo ?? '').trim();
+                      if (!code) {
+                        message.info('请输入预制代金券码后再点查验，纸质不记名券直接填实收金额即可');
+                        return;
+                      }
+                      void invokeIpc('promotion:verifyCouponForPos', { code }).then((res) => {
+                        if (!res.ok) {
+                          showAppError(res.error);
+                          return;
+                        }
+                        const applyFen = Math.min(res.data.faceAmountFen, calc.payableAmountFen);
+                        setRows((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? {
+                                  ...item,
+                                  refNo: res.data.code,
+                                  amountYuan: Number(fenToYuanString(applyFen)),
+                                }
+                              : item,
+                          ),
+                        );
+                        message.success(
+                          `券码有效：面额 ¥${fenToYuanString(res.data.faceAmountFen)}，已填入抵扣金额`,
+                        );
+                      });
+                    }}
+                  >
+                    查验券码并填入面额
+                  </Button>
+                </Col>
+              </Row>
+            )}
+          </div>
         ))}
 
         {/* 储值支付密码输入框（仅当会员设置了支付密码时显示） */}
