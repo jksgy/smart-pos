@@ -83,6 +83,31 @@ import type {
   PromotionDefDTO,
 } from './types/promotion';
 import type {
+  CashierPerformanceReportDTO,
+  CategorySalesReportDTO,
+  DashboardReportDTO,
+  GrossProfitReportDTO,
+  InventoryJxcReportDTO,
+  MemberReportDTO,
+  PaymentSummaryReportDTO,
+  ProductRankingReportDTO,
+  PromotionEffectReportDTO,
+  RefundAnalysisReportDTO,
+  ReportCrossCheckDTO,
+  ReportFilterOptionsDTO,
+  SalesDetailReportDTO,
+  ShiftAndSettlementReportDTO,
+} from './types/report';
+import type {
+  BaseReportFilterInput,
+  ExportReportExcelInput,
+  QueryDashboardInput,
+  QueryGrossProfitReportInput,
+  QueryInventoryJxcReportInput,
+  QueryProductRankingInput,
+  QuerySalesDetailReportInput,
+} from './validation/report-schemas';
+import type {
   CreateCouponsInput,
   ListCouponsInput,
   ListPromotionsInput,
@@ -403,6 +428,26 @@ export interface IpcContractMap {
     res: { createdCount: number; codes: string[] };
   };
   'coupon:void': { req: VoidCouponInput; res: { voided: true } };
+
+  // ==================== 第 8 阶段：营业概况仪表盘与 13 张专业报表中心 ====================
+  'report:filterOptions': { req: void; res: ReportFilterOptionsDTO };
+  'report:crossCheck': { req: BaseReportFilterInput; res: ReportCrossCheckDTO };
+  'report:dashboard': { req: QueryDashboardInput; res: DashboardReportDTO };
+  'report:salesDetail': { req: QuerySalesDetailReportInput; res: SalesDetailReportDTO };
+  'report:productRanking': { req: QueryProductRankingInput; res: ProductRankingReportDTO };
+  'report:categorySales': { req: BaseReportFilterInput; res: CategorySalesReportDTO };
+  'report:cashierPerformance': { req: BaseReportFilterInput; res: CashierPerformanceReportDTO };
+  'report:paymentSummary': { req: BaseReportFilterInput; res: PaymentSummaryReportDTO };
+  'report:shiftAndSettlement': { req: BaseReportFilterInput; res: ShiftAndSettlementReportDTO };
+  'report:refundAnalysis': { req: BaseReportFilterInput; res: RefundAnalysisReportDTO };
+  'report:grossProfit': { req: QueryGrossProfitReportInput; res: GrossProfitReportDTO };
+  'report:inventoryJxc': { req: QueryInventoryJxcReportInput; res: InventoryJxcReportDTO };
+  'report:memberReport': { req: BaseReportFilterInput; res: MemberReportDTO };
+  'report:promotionEffect': { req: BaseReportFilterInput; res: PromotionEffectReportDTO };
+  'report:exportExcel': {
+    req: ExportReportExcelInput;
+    res: { saved: boolean; filePath: string; exportedRows: number };
+  };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -548,6 +593,21 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'coupon:list',
   'coupon:create',
   'coupon:void',
+  'report:filterOptions',
+  'report:crossCheck',
+  'report:dashboard',
+  'report:salesDetail',
+  'report:productRanking',
+  'report:categorySales',
+  'report:cashierPerformance',
+  'report:paymentSummary',
+  'report:shiftAndSettlement',
+  'report:refundAnalysis',
+  'report:grossProfit',
+  'report:inventoryJxc',
+  'report:memberReport',
+  'report:promotionEffect',
+  'report:exportExcel',
 ] as const;
 
 export interface PosBridgeApi {

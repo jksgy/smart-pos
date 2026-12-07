@@ -130,3 +130,26 @@ pre,
   max-height: 440px;
   overflow-y: auto;
 }
+
+/* 统计报表打印友好布局：隐藏侧边栏、顶栏按钮与筛选控件，展开滚动容器 */
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .ant-layout-sider,
+  .ant-layout-header,
+  .no-print {
+    display: none !important;
+  }
+  .ant-layout,
+  .ant-layout-content {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}

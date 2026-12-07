@@ -112,10 +112,24 @@ export function initDatabase(options: InitDatabaseOptions): DbContext {
 
   migrate(db, { migrationsFolder });
   ensureImmutableTriggers(sqlite);
+  ensureReportPerformanceIndexes(sqlite);
 
   const ctx: DbContext = { sqlite, db, dbPath };
   activeContext = ctx;
   return ctx;
+}
+
+/** 幂等补齐百万级报表查询所需的复合覆盖索引（老库升级亦自动生效） */
+function ensureReportPerformanceIndexes(sqlite: Database.Database): void {
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS idx_ro_date_practice ON refund_order(biz_date, is_practice);
+    CREATE INDEX IF NOT EXISTS idx_ro_cashier_date ON refund_order(cashier_id, biz_date);
+    CREATE INDEX IF NOT EXISTS idx_ro_terminal_date ON refund_order(terminal_id, biz_date);
+    CREATE INDEX IF NOT EXISTS idx_rp_date_method ON refund_payment(biz_date, pay_method);
+    CREATE INDEX IF NOT EXISTS idx_rc_date_method ON member_recharge(biz_date, pay_method);
+    CREATE INDEX IF NOT EXISTS idx_il_date_sku ON inventory_ledger(biz_date, sku_id);
+    CREATE INDEX IF NOT EXISTS idx_mpl_time_type ON member_points_ledger(created_at, biz_type);
+  `);
 }
 
 /** 获取当前已初始化的数据库上下文 */

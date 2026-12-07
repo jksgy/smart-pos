@@ -81,7 +81,7 @@ function resolveDefaultWorkspace(session: SessionInfo): WorkspaceView {
 export const useAppStore = create<AppState>((set, get) => ({
   loading: true,
   initialized: false,
-  appVersion: '0.7.0',
+  appVersion: '0.8.0',
   dbPath: '',
   logPath: '',
   integrityOk: true,

@@ -58,6 +58,15 @@ import {
   setStocktakeItemCountSchema,
 } from '@shared/validation/inventory-schemas';
 import {
+  baseReportFilterSchema,
+  exportReportExcelSchema,
+  queryDashboardSchema,
+  queryGrossProfitReportSchema,
+  queryInventoryJxcReportSchema,
+  queryProductRankingSchema,
+  querySalesDetailReportSchema,
+} from '@shared/validation/report-schemas';
+import {
   createCouponsSchema,
   listCouponsSchema,
   listPromotionsSchema,
@@ -109,6 +118,7 @@ import { ProductService } from '../services/product-service';
 import { PromotionService } from '../services/promotion-service';
 import { PurchaseService } from '../services/purchase-service';
 import { RefundService } from '../services/refund-service';
+import { ReportService } from '../services/report-service';
 import { SettingService } from '../services/setting-service';
 import { SetupService } from '../services/setup-service';
 import { ShiftService } from '../services/shift-service';
@@ -857,5 +867,87 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('coupon:void', voidCouponSchema, (input) => {
     return new PromotionService().voidCoupon(input);
+  });
+
+  // ==================== 9. 第 8 阶段：营业概况仪表盘与报表中心 ====================
+  registerIpc('report:filterOptions', null, () => {
+    return new ReportService().getFilterOptions();
+  });
+
+  registerIpc('report:crossCheck', baseReportFilterSchema, (input) => {
+    return new ReportService().getCrossCheck(input);
+  });
+
+  registerIpc('report:dashboard', queryDashboardSchema, (input) => {
+    return new ReportService().getDashboard(input);
+  });
+
+  registerIpc('report:salesDetail', querySalesDetailReportSchema, (input) => {
+    return new ReportService().getSalesDetailReport(input);
+  });
+
+  registerIpc('report:productRanking', queryProductRankingSchema, (input) => {
+    return new ReportService().getProductRankingReport(input);
+  });
+
+  registerIpc('report:categorySales', baseReportFilterSchema, (input) => {
+    return new ReportService().getCategorySalesReport(input);
+  });
+
+  registerIpc('report:cashierPerformance', baseReportFilterSchema, (input) => {
+    return new ReportService().getCashierPerformanceReport(input);
+  });
+
+  registerIpc('report:paymentSummary', baseReportFilterSchema, (input) => {
+    return new ReportService().getPaymentSummaryReport(input);
+  });
+
+  registerIpc('report:shiftAndSettlement', baseReportFilterSchema, (input) => {
+    return new ReportService().getShiftAndSettlementReport(input);
+  });
+
+  registerIpc('report:refundAnalysis', baseReportFilterSchema, (input) => {
+    return new ReportService().getRefundAnalysisReport(input);
+  });
+
+  registerIpc('report:grossProfit', queryGrossProfitReportSchema, (input) => {
+    return new ReportService().getGrossProfitReport(input);
+  });
+
+  registerIpc('report:inventoryJxc', queryInventoryJxcReportSchema, (input) => {
+    return new ReportService().getInventoryJxcReport(input);
+  });
+
+  registerIpc('report:memberReport', baseReportFilterSchema, (input) => {
+    return new ReportService().getMemberReport(input);
+  });
+
+  registerIpc('report:promotionEffect', baseReportFilterSchema, (input) => {
+    return new ReportService().getPromotionEffectReport(input);
+  });
+
+  registerIpc('report:exportExcel', exportReportExcelSchema, async (input, event) => {
+    let targetPath = input.filePath ?? '';
+    if (!targetPath) {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const defaultPath = path.join(
+        app.getPath('downloads'),
+        `智慧收银_报表_${input.reportKind}_${input.startDate}_${input.endDate}.xlsx`,
+      );
+      const dialogRes = win
+        ? await dialog.showSaveDialog(win, {
+            title: '导出统计报表 Excel',
+            defaultPath,
+            filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+          })
+        : { canceled: false, filePath: defaultPath };
+      if (dialogRes.canceled || !dialogRes.filePath) {
+        return { saved: false, filePath: '', exportedRows: 0 };
+      }
+      targetPath = dialogRes.filePath;
+    }
+
+    const exportedRows = await new ReportService().exportReportToFile(input, targetPath);
+    return { saved: true, filePath: targetPath, exportedRows };
   });
 }

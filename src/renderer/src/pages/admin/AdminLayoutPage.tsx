@@ -15,7 +15,6 @@ import {
   Space,
   Table,
   Tag,
-  Typography,
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
@@ -30,6 +29,7 @@ import {
   CrownOutlined,
   GiftOutlined,
   BarChartOutlined,
+  DashboardOutlined,
   ShoppingCartOutlined,
   LockOutlined,
   LogoutOutlined,
@@ -42,12 +42,14 @@ import { invokeIpc } from '../../api/ipc-client';
 import { useAppStore } from '../../stores/app-store';
 import { AuditLogsPage } from './AuditLogsPage';
 import { CategoriesPage } from './CategoriesPage';
+import { DashboardPage } from './DashboardPage';
 import { EmployeesPage } from './EmployeesPage';
 import { InventoryPage } from './InventoryPage';
 import { MembersPage } from './MembersPage';
 import { OrdersAndShiftsPage } from './OrdersAndShiftsPage';
 import { ProductsPage } from './ProductsPage';
 import { PromotionsPage } from './PromotionsPage';
+import { ReportsCenterPage } from './ReportsCenterPage';
 import { RolesPage } from './RolesPage';
 import { SettingsPage } from './SettingsPage';
 import { SuppliersPage } from './SuppliersPage';
@@ -64,6 +66,20 @@ interface AdminMenuDef {
 }
 
 const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
+  {
+    key: 'dashboard',
+    label: '营业概况仪表盘',
+    group: '经营与报表',
+    icon: <DashboardOutlined />,
+    requiredPerm: 'report.dashboard.view',
+  },
+  {
+    key: 'reports',
+    label: '综合统计报表中心',
+    group: '经营与报表',
+    icon: <BarChartOutlined />,
+    requiredPerm: 'admin.access',
+  },
   {
     key: 'orders_shifts',
     label: '销售 / 退货 / 班次核对',
@@ -141,14 +157,6 @@ const ALL_MENU_DEFS: readonly AdminMenuDef[] = [
     icon: <AuditOutlined />,
     requiredPerm: 'report.audit_log.view',
   },
-  {
-    key: 'reports',
-    label: '营业报表与毛利',
-    group: '后续阶段模块',
-    icon: <BarChartOutlined />,
-    requiredPerm: 'report.stock.view',
-    stageHint: '第 8 阶段开放：营业仪表盘、商品排行、收银员业绩、毛利报表（需利润查看权限）与 Excel 导出',
-  },
 ];
 
 export const AdminLayoutPage: React.FC = () => {
@@ -188,7 +196,6 @@ export const AdminLayoutPage: React.FC = () => {
   if (!session) return null;
 
   const canEnterPos = hasPermission(session.permissions, 'pos.access', session.isOwner);
-  const canViewProfit = hasPermission(session.permissions, 'report.profit.view', session.isOwner);
 
   const menuItems: MenuProps['items'] = visibleMenus.map((m) => ({
     key: m.key,
@@ -211,6 +218,10 @@ export const AdminLayoutPage: React.FC = () => {
       return <Empty description="您当前角色暂无可访问的后台菜单" />;
     }
     switch (currentMenu.key) {
+      case 'dashboard':
+        return <DashboardPage />;
+      case 'reports':
+        return <ReportsCenterPage />;
       case 'orders_shifts':
         return <OrdersAndShiftsPage />;
       case 'products':
@@ -236,23 +247,7 @@ export const AdminLayoutPage: React.FC = () => {
       default:
         return (
           <Card>
-            <Empty
-              description={
-                <div>
-                  <Typography.Title level={5} style={{ marginBottom: 6 }}>
-                    {currentMenu.label}
-                  </Typography.Title>
-                  <Typography.Text type="secondary">{currentMenu.stageHint}</Typography.Text>
-                  {currentMenu.key === 'reports' && (
-                    <div style={{ marginTop: 10 }}>
-                      <Tag color={canViewProfit ? 'green' : 'default'}>
-                        毛利与成本利润权限：{canViewProfit ? '已授权可见' : '当前角色不可查看利润'}
-                      </Tag>
-                    </div>
-                  )}
-                </div>
-              }
-            />
+            <Empty description={currentMenu.label} />
           </Card>
         );
     }
