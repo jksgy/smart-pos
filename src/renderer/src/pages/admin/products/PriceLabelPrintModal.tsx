@@ -15,7 +15,7 @@ import {
   Typography,
   message,
 } from 'antd';
-import { PrinterOutlined, SaveOutlined } from '@ant-design/icons';
+import { BarcodeOutlined, PrinterOutlined, SaveOutlined } from '@ant-design/icons';
 import { buildBarcodeSvg } from '@shared/barcode/svg';
 import { fenToYuanString } from '@shared/money';
 import {
@@ -45,6 +45,12 @@ export const PriceLabelPrintModal: React.FC<PriceLabelPrintModalProps> = ({
 }) => {
   const storeName = useAppStore((s) => s.store?.shortName || s.store?.name || '智慧便利店');
   const [tpl, setTpl] = useState<PriceLabelTemplate>(DEFAULT_PRICE_LABEL_TEMPLATE);
+  const [tsplLoading, setTsplLoading] = useState(false);
+  const [tsplPreview, setTsplPreview] = useState<{
+    script: string;
+    filePath: string;
+    count: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -91,6 +97,40 @@ export const PriceLabelPrintModal: React.FC<PriceLabelPrintModalProps> = ({
     printWin.close();
   };
 
+  /** 发送 TSPL2 原生热敏条码机指令集并支持指令预览 */
+  const handlePrintTspl = async (): Promise<void> => {
+    if (items.length === 0) return;
+    setTsplLoading(true);
+    const res = await invokeIpc('hardware:printTsplLabels', {
+      size: tpl.size,
+      storeName,
+      showStoreName: tpl.showStoreName,
+      showSpec: tpl.showSpec,
+      showUnit: tpl.showUnit,
+      showOrigin: tpl.showOrigin,
+      showMemberPrice: tpl.showMemberPrice,
+      showBarcode: tpl.showBarcode,
+      items: items.map((item) => ({
+        name: item.name,
+        specText: item.specText ?? '',
+        unitName: item.unitName ?? '',
+        origin: item.origin ?? '',
+        barcode: item.primaryBarcode ?? '',
+        retailPriceFen: item.retailPrice,
+        memberPriceFen: item.memberPrice,
+        copies: tpl.copiesPerItem,
+      })),
+    });
+    setTsplLoading(false);
+    if (!res.ok) return showAppError(res.error);
+    message.success(`已生成并发送 ${res.data.printedLabelsCount} 张 TSPL 标签打印指令`);
+    setTsplPreview({
+      script: res.data.previewTsplText,
+      filePath: res.data.savedPreviewFilePath,
+      count: res.data.printedLabelsCount,
+    });
+  };
+
   const dim = SIZE_DIMENSIONS[tpl.size];
 
   const expandedCards: ProductListItemDTO[] = [];
@@ -112,8 +152,15 @@ export const PriceLabelPrintModal: React.FC<PriceLabelPrintModalProps> = ({
           <Button icon={<SaveOutlined />} onClick={handleSaveTemplate}>
             保存为默认模板
           </Button>
+          <Button
+            icon={<BarcodeOutlined />}
+            loading={tsplLoading}
+            onClick={() => void handlePrintTspl()}
+          >
+            TSPL 标签机指令打印 / 预览
+          </Button>
           <Button type="primary" icon={<PrinterOutlined />} onClick={handleBrowserPrint}>
-            立即打印价签
+            Windows 驱动打印价签
           </Button>
         </Space>
       }
@@ -272,6 +319,29 @@ export const PriceLabelPrintModal: React.FC<PriceLabelPrintModalProps> = ({
           </div>
         </Col>
       </Row>
+
+      <Modal
+        open={Boolean(tsplPreview)}
+        title={`TSPL / TSPL2 标签机打印指令回显（共 ${tsplPreview?.count ?? 0} 张）`}
+        width={640}
+        onCancel={() => setTsplPreview(null)}
+        footer={
+          <Button type="primary" onClick={() => setTsplPreview(null)}>
+            关闭
+          </Button>
+        }
+      >
+        {tsplPreview && (
+          <>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+              指令快照已保存至：{tsplPreview.filePath}
+            </Typography.Paragraph>
+            <pre className="receipt-preview-box" style={{ maxHeight: 360 }}>
+              {tsplPreview.script}
+            </pre>
+          </>
+        )}
+      </Modal>
     </Modal>
   );
 };

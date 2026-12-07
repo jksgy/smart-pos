@@ -25,7 +25,7 @@ import {
   KeyOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
-import { fenToYuanString, yuanToFen } from '@shared/money';
+import { fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
 import { calcPointsRedeemFen } from '@shared/pricing/member-calc';
 import type { CreditAccountDTO } from '@shared/types/member';
 import type {
@@ -205,6 +205,27 @@ const CheckoutBody: React.FC<CheckoutModalProps> = ({
     if (res.ok) {
       playBeepSuccess(enableSound);
       setDoneResult(res.data);
+      // 结账成功即刻向双屏 LCD 客显与串口 VFD 客显推送实收与找零
+      void invokeIpc('hardware:pushCustomerDisplayState', {
+        mode: 'settled',
+        memberName: cart.member?.name ?? null,
+        memberPoints: cart.member ? cart.member.points + res.data.pointsEarned : null,
+        lines: calc.lines.map((l) => ({
+          lineNo: l.lineNo,
+          name: l.productName,
+          qtyText: `${milliToQtyString(l.qtyMilli, l.itemType === 'weighted')}${l.unitName ? ` ${l.unitName}` : ''}`,
+          unitPriceFen: l.effectiveUnitPriceFen,
+          amountFen: l.finalAmountFen,
+          discountLabel: l.isGift ? '赠品' : l.lineDiscountLabel,
+        })),
+        totalPieceCount: calc.displayPieceCount,
+        originalAmountFen: calc.originalAmountFen,
+        totalSavedFen: calc.totalSavedFen,
+        payableAmountFen: res.data.payableAmountFen,
+        paidAmountFen: res.data.paidAmountFen,
+        changeAmountFen: res.data.changeAmountFen,
+        lastOrderNo: res.data.orderNo,
+      });
       return;
     }
 

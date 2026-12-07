@@ -53,6 +53,8 @@ import {
   SwapOutlined,
   BellOutlined,
   TagOutlined,
+  DesktopOutlined,
+  DashboardOutlined,
 } from '@ant-design/icons';
 import { bpToFoldString, fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
 import { hasPermission } from '@shared/permissions';
@@ -191,6 +193,8 @@ export const PosWorkspacePage: React.FC = () => {
   const searchInputRef = useRef<InputRef>(null);
   const priceQueryInputRef = useRef<InputRef>(null);
   const couponCodeInputRef = useRef<InputRef>(null);
+  /** 标记刚完成结账清空购物车的那一次渲染，保留副屏客显找零信息直到下一单扫入商品 */
+  const justSettledKeepDisplayRef = useRef(false);
 
   // 按分钟对齐时间戳，避免每秒跳动触发无意义的促销复算，同时跨时段（如 20:00 清货）准时切换
   const minuteAlignedMs = Math.floor(nowMs / 60000) * 60000;
@@ -245,6 +249,47 @@ export const PosWorkspacePage: React.FC = () => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // 第 9 阶段：购物车与会员变动时自动向双屏 LCD 客显与串口 VFD 客显实时推送
+  useEffect(() => {
+    if (calc.lines.length > 0) {
+      justSettledKeepDisplayRef.current = false;
+      void invokeIpc('hardware:pushCustomerDisplayState', {
+        mode: 'shopping',
+        memberName: member?.name ?? null,
+        memberPoints: member?.points ?? null,
+        lines: calc.lines.map((l) => ({
+          lineNo: l.lineNo,
+          name: l.productName,
+          qtyText: `${milliToQtyString(l.qtyMilli, l.itemType === 'weighted')}${l.unitName ? ` ${l.unitName}` : ''}`,
+          unitPriceFen: l.effectiveUnitPriceFen,
+          amountFen: l.finalAmountFen,
+          discountLabel: l.isGift ? '赠品' : l.lineDiscountLabel,
+        })),
+        totalPieceCount: calc.displayPieceCount,
+        originalAmountFen: calc.originalAmountFen,
+        totalSavedFen: calc.totalSavedFen,
+        payableAmountFen: calc.payableAmountFen,
+        paidAmountFen: 0,
+        changeAmountFen: 0,
+        lastOrderNo: null,
+      });
+    } else if (!justSettledKeepDisplayRef.current) {
+      void invokeIpc('hardware:pushCustomerDisplayState', {
+        mode: 'idle',
+        memberName: member?.name ?? null,
+        memberPoints: member?.points ?? null,
+        lines: [],
+        totalPieceCount: 0,
+        originalAmountFen: 0,
+        totalSavedFen: 0,
+        payableAmountFen: 0,
+        paidAmountFen: 0,
+        changeAmountFen: 0,
+        lastOrderNo: null,
+      });
+    }
+  }, [calc, member]);
 
   const handleAddHitWithStockHint = useCallback(
     (hit: PosSkuHitDTO) => {
@@ -746,6 +791,24 @@ export const PosWorkspacePage: React.FC = () => {
               unCheckedChildren="正式"
             />
           )}
+          <Button
+            size="small"
+            ghost
+            icon={<DesktopOutlined />}
+            onClick={() => {
+              void invokeIpc('hardware:openCustomerDisplayWindow').then((r) => {
+                if (r.ok && r.data.opened) {
+                  message.success(
+                    r.data.fullscreenOnSecondary
+                      ? '已在第二显示器全屏打开副屏客显'
+                      : '已打开副屏客显独立预览窗口（双屏环境将自动吸附副屏全屏）',
+                  );
+                }
+              });
+            }}
+          >
+            副屏客显
+          </Button>
           <Button size="small" ghost icon={<BulbOutlined />} onClick={handleToggleTheme}>
             {isDark ? '浅色' : '深色'}
           </Button>
@@ -1005,7 +1068,7 @@ export const PosWorkspacePage: React.FC = () => {
                 <Typography.Text strong style={{ color: 'var(--pos-text)', fontSize: 13 }}>
                   当前行操作：
                 </Typography.Text>
-                {selectedRawLine.itemType !== 'weighted' && (
+                {selectedRawLine.itemType !== 'weighted' ? (
                   <>
                     <Button size="small" onClick={() => stepSelectedQty(-1)}>
                       -1
@@ -1014,6 +1077,25 @@ export const PosWorkspacePage: React.FC = () => {
                       +1
                     </Button>
                   </>
+                ) : (
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<DashboardOutlined />}
+                    onClick={() => {
+                      void invokeIpc('hardware:readScaleWeight').then((r) => {
+                        if (!r.ok) return showAppError(r.error);
+                        updateLineQty(selectedRawLine.lineId, r.data.weightMilli);
+                        playBeepSuccess(businessSettings.enableSound);
+                        message.success(
+                          `已从电子秤读取净重：${milliToQtyString(r.data.weightMilli, true)} kg`,
+                        );
+                      });
+                    }}
+                  >
+                    电子秤读重
+                  </Button>
                 )}
                 <Button
                   size="small"
@@ -1345,6 +1427,7 @@ export const PosWorkspacePage: React.FC = () => {
         defaultPayMethod={businessSettings.defaultPayMethod}
         onClose={() => setCheckoutOpen(false)}
         onCompleted={() => {
+          justSettledKeepDisplayRef.current = true;
           setCheckoutOpen(false);
           clearCartAndNewId(false);
           void initPosData();

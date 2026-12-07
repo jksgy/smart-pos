@@ -10,6 +10,7 @@ import {
   PosBridgeApi,
 } from '@shared/ipc-contract';
 import type { IpcResult } from '@shared/errors';
+import type { CustomerDisplayStateDTO } from '@shared/types/backup-hardware';
 
 const channelSet = new Set<string>(ALLOWED_IPC_CHANNELS);
 
@@ -28,6 +29,15 @@ const posApi: PosBridgeApi = {
       };
     }
     return ipcRenderer.invoke(channel, args[0]) as Promise<IpcResult<IpcContractMap[K]['res']>>;
+  },
+  onCustomerDisplayUpdate(callback: (state: CustomerDisplayStateDTO) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, state: CustomerDisplayStateDTO): void => {
+      callback(state);
+    };
+    ipcRenderer.on('event:customerDisplayUpdate', handler);
+    return () => {
+      ipcRenderer.removeListener('event:customerDisplayUpdate', handler);
+    };
   },
 };
 

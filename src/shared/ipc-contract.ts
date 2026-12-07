@@ -99,6 +99,31 @@ import type {
   ShiftAndSettlementReportDTO,
 } from './types/report';
 import type {
+  BackupPolicyConfig,
+  BackupRecordDTO,
+  CustomerDisplayConfig,
+  CustomerDisplayStateDTO,
+  DisplayScreenInfoDTO,
+  LabelPrinterConfig,
+  RestoreBackupResultDTO,
+  ScaleConfig,
+  ScaleReadingDTO,
+  TsplPrintResultDTO,
+} from './types/backup-hardware';
+import type {
+  CleanNonBusinessLogsInput,
+  CreateManualBackupInput,
+  PrintTsplLabelsInput,
+  PushCustomerDisplayStateInput,
+  RestoreBackupInput,
+  SystemDataReinitInput,
+  UpdateBackupPolicyInput,
+  UpdateCustomerDisplayConfigInput,
+  UpdateLabelPrinterConfigInput,
+  UpdateScaleConfigInput,
+  VerifyBackupFileInput,
+} from './validation/backup-hardware-schemas';
+import type {
   BaseReportFilterInput,
   ExportReportExcelInput,
   QueryDashboardInput,
@@ -448,6 +473,65 @@ export interface IpcContractMap {
     req: ExportReportExcelInput;
     res: { saved: boolean; filePath: string; exportedRows: number };
   };
+
+  // ==================== 第 9 阶段：自动加密备份恢复、双屏/VFD客显、电子秤与 TSPL 标签机 ====================
+  'backup:getPolicy': { req: void; res: BackupPolicyConfig };
+  'backup:updatePolicy': { req: UpdateBackupPolicyInput; res: BackupPolicyConfig };
+  'backup:pickDirectory': { req: { title?: string }; res: { dirPath: string | null } };
+  'backup:listRecords': { req: void; res: BackupRecordDTO[] };
+  'backup:createManual': { req: CreateManualBackupInput; res: BackupRecordDTO };
+  'backup:pickBackupFile': { req: void; res: { filePath: string | null } };
+  'backup:verifyFile': {
+    req: VerifyBackupFileInput;
+    res: {
+      encrypted: boolean;
+      integrityCheck: string;
+      orderCount: number;
+      productCount: number;
+    };
+  };
+  'backup:restore': { req: RestoreBackupInput; res: RestoreBackupResultDTO };
+
+  'system:cleanLogs': {
+    req: CleanNonBusinessLogsInput;
+    res: { deletedPrintLogs: number; deletedLoginLogs: number };
+  };
+  'system:reinitData': {
+    req: SystemDataReinitInput;
+    res: { safetyBackupPath: string; reinitialized: true };
+  };
+  'system:getAutoLaunch': { req: void; res: { openAtLogin: boolean } };
+  'system:setAutoLaunch': { req: { openAtLogin: boolean }; res: { openAtLogin: boolean } };
+
+  'hardware:listDisplays': { req: void; res: DisplayScreenInfoDTO[] };
+  'hardware:getCustomerDisplayConfig': { req: void; res: CustomerDisplayConfig };
+  'hardware:updateCustomerDisplayConfig': {
+    req: UpdateCustomerDisplayConfigInput;
+    res: CustomerDisplayConfig;
+  };
+  'hardware:openCustomerDisplayWindow': {
+    req: void;
+    res: { opened: boolean; fullscreenOnSecondary: boolean };
+  };
+  'hardware:getCustomerDisplayState': {
+    req: void;
+    res: { config: CustomerDisplayConfig; state: CustomerDisplayStateDTO };
+  };
+  'hardware:pushCustomerDisplayState': {
+    req: PushCustomerDisplayStateInput;
+    res: CustomerDisplayStateDTO;
+  };
+
+  'hardware:getScaleConfig': { req: void; res: ScaleConfig };
+  'hardware:updateScaleConfig': { req: UpdateScaleConfigInput; res: ScaleConfig };
+  'hardware:readScaleWeight': { req: void; res: ScaleReadingDTO };
+
+  'hardware:getLabelPrinterConfig': { req: void; res: LabelPrinterConfig };
+  'hardware:updateLabelPrinterConfig': {
+    req: UpdateLabelPrinterConfigInput;
+    res: LabelPrinterConfig;
+  };
+  'hardware:printTsplLabels': { req: PrintTsplLabelsInput; res: TsplPrintResultDTO };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -608,6 +692,30 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'report:memberReport',
   'report:promotionEffect',
   'report:exportExcel',
+  'backup:getPolicy',
+  'backup:updatePolicy',
+  'backup:pickDirectory',
+  'backup:listRecords',
+  'backup:createManual',
+  'backup:pickBackupFile',
+  'backup:verifyFile',
+  'backup:restore',
+  'system:cleanLogs',
+  'system:reinitData',
+  'system:getAutoLaunch',
+  'system:setAutoLaunch',
+  'hardware:listDisplays',
+  'hardware:getCustomerDisplayConfig',
+  'hardware:updateCustomerDisplayConfig',
+  'hardware:openCustomerDisplayWindow',
+  'hardware:getCustomerDisplayState',
+  'hardware:pushCustomerDisplayState',
+  'hardware:getScaleConfig',
+  'hardware:updateScaleConfig',
+  'hardware:readScaleWeight',
+  'hardware:getLabelPrinterConfig',
+  'hardware:updateLabelPrinterConfig',
+  'hardware:printTsplLabels',
 ] as const;
 
 export interface PosBridgeApi {
@@ -615,4 +723,5 @@ export interface PosBridgeApi {
     channel: K,
     ...args: IpcContractMap[K]['req'] extends void ? [] : [payload: IpcContractMap[K]['req']]
   ): Promise<IpcResult<IpcContractMap[K]['res']>>;
+  onCustomerDisplayUpdate(callback: (state: CustomerDisplayStateDTO) => void): () => void;
 }

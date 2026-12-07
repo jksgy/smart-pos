@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { Button, Input, InputNumber, Modal, Radio, Space, Tag, Typography, message } from 'antd';
+import { DashboardOutlined } from '@ant-design/icons';
 import {
   bpToFoldString,
   fenToYuanString,
@@ -14,11 +15,12 @@ import {
   yuanToFen,
 } from '@shared/money';
 import { canApplyDiscount, hasPermission } from '@shared/permissions';
+import { SCALE_PROTOCOL_LABELS } from '@shared/types/backup-hardware';
 import type { CartLineInput, OrderLevelManualAdjustment } from '@shared/types/pos';
-import { invokeIpc } from '../../../api/ipc-client';
+import { invokeIpc, showAppError } from '../../../api/ipc-client';
 import { useAppStore } from '../../../stores/app-store';
 
-/** 1. 修改当前行商品数量弹窗 (*) */
+/** 1. 修改当前行商品数量弹窗 (*，称重商品支持一键电子秤读重) */
 const QtyEditBody: React.FC<{
   line: CartLineInput;
   onConfirm: (qtyMilli: number) => void;
@@ -28,6 +30,28 @@ const QtyEditBody: React.FC<{
   const [val, setVal] = useState<number>(() =>
     Number(milliToQtyString(line.qtyMilli, isWeighted)),
   );
+  const [readingScale, setReadingScale] = useState(false);
+  const [scaleNote, setScaleNote] = useState<string | null>(null);
+
+  const handleReadScale = async (): Promise<void> => {
+    setReadingScale(true);
+    const res = await invokeIpc('hardware:readScaleWeight');
+    setReadingScale(false);
+    if (!res.ok) {
+      showAppError(res.error);
+      return;
+    }
+    const kgNum = Number(milliToQtyString(res.data.weightMilli, true));
+    setVal(kgNum);
+    setScaleNote(
+      `${SCALE_PROTOCOL_LABELS[res.data.protocol]} · ${res.data.stable ? '称重稳定' : '称盘波动中'} (${kgNum} kg)`,
+    );
+    if (!res.data.stable) {
+      message.warning('电子秤当前数值尚未完全稳定，请核对后再确认');
+    } else {
+      message.success(`已读取电子秤净重：${kgNum} kg`);
+    }
+  };
 
   const handleOk = (): void => {
     try {
@@ -50,11 +74,25 @@ const QtyEditBody: React.FC<{
       okText="确定 (Enter)"
       onOk={handleOk}
       onCancel={onClose}
-      width={380}
+      width={420}
     >
-      <Typography.Text type="secondary">
-        {isWeighted ? '称重商品支持精确到克（最多 3 位小数）：' : '计件商品请输入正整数数量：'}
-      </Typography.Text>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Typography.Text type="secondary">
+          {isWeighted ? '称重商品精确到克（最多 3 位小数）：' : '计件商品请输入正整数数量：'}
+        </Typography.Text>
+        {isWeighted && (
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            icon={<DashboardOutlined />}
+            loading={readingScale}
+            onClick={() => void handleReadScale()}
+          >
+            电子秤读重
+          </Button>
+        )}
+      </div>
       <InputNumber
         autoFocus
         size="large"
@@ -65,6 +103,11 @@ const QtyEditBody: React.FC<{
         onPressEnter={handleOk}
         style={{ width: '100%', marginTop: 10 }}
       />
+      {scaleNote && (
+        <div style={{ marginTop: 8 }}>
+          <Tag color="cyan">{scaleNote}</Tag>
+        </div>
+      )}
     </Modal>
   );
 };

@@ -35,6 +35,7 @@ import {
   buildShiftReceiptOutput,
 } from '../hardware/printer/biz-receipts-encoder';
 import { receiptPrintQueue } from '../hardware/printer/receipt-printer-service';
+import { triggerAutoBackupAfterSettlement } from './backup-service';
 
 export class ShiftService {
   constructor(private readonly ctx: DbContext = getDbContext()) {}
@@ -414,6 +415,9 @@ export class ShiftService {
       printerConfig,
       operatorId: session.employee.id,
     });
+
+    // 日结成功后触发在线自动热备份（见需求第 5.9 节）
+    triggerAutoBackupAfterSettlement(this.ctx);
 
     return {
       id: txResult.settlementId,

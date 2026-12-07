@@ -67,6 +67,19 @@ import {
   querySalesDetailReportSchema,
 } from '@shared/validation/report-schemas';
 import {
+  cleanNonBusinessLogsSchema,
+  createManualBackupSchema,
+  printTsplLabelsSchema,
+  pushCustomerDisplayStateSchema,
+  restoreBackupSchema,
+  systemDataReinitSchema,
+  updateBackupPolicySchema,
+  updateCustomerDisplayConfigSchema,
+  updateLabelPrinterConfigSchema,
+  updateScaleConfigSchema,
+  verifyBackupFileSchema,
+} from '@shared/validation/backup-hardware-schemas';
+import {
   createCouponsSchema,
   listCouponsSchema,
   listPromotionsSchema,
@@ -108,7 +121,9 @@ import {
   updateTerminalSchema,
 } from '@shared/validation/schemas';
 import { AuthService } from '../services/auth-service';
+import { BackupService } from '../services/backup-service';
 import { CatalogService } from '../services/catalog-service';
+import { PeripheralsService } from '../hardware/peripherals-service';
 import { CreditService } from '../services/credit-service';
 import { EmployeeService } from '../services/employee-service';
 import { MemberService } from '../services/member-service';
@@ -949,5 +964,134 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
     const exportedRows = await new ReportService().exportReportToFile(input, targetPath);
     return { saved: true, filePath: targetPath, exportedRows };
+  });
+
+  // ==================== 10. 第 9 阶段：自动加密备份恢复、双屏/VFD客显、电子秤与 TSPL 标签机 ====================
+  registerIpc('backup:getPolicy', null, () => {
+    return new BackupService().getPolicy();
+  });
+
+  registerIpc('backup:updatePolicy', updateBackupPolicySchema, (input) => {
+    return new BackupService().updatePolicy(input);
+  });
+
+  registerIpc(
+    'backup:pickDirectory',
+    z.object({ title: z.string().optional() }),
+    async (input, event) => {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const res = win
+        ? await dialog.showOpenDialog(win, {
+            title: input.title || '选择数据备份保存目录',
+            properties: ['openDirectory', 'createDirectory'],
+          })
+        : { canceled: true, filePaths: [] };
+      if (res.canceled || res.filePaths.length === 0) {
+        return { dirPath: null };
+      }
+      return { dirPath: res.filePaths[0] ?? null };
+    },
+  );
+
+  registerIpc('backup:listRecords', null, () => {
+    return new BackupService().listRecords();
+  });
+
+  registerIpc('backup:createManual', createManualBackupSchema, (input) => {
+    return new BackupService().createBackup({ trigger: 'manual', input });
+  });
+
+  registerIpc('backup:pickBackupFile', null, async (__, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const res = win
+      ? await dialog.showOpenDialog(win, {
+          title: '选择要恢复的备份文件 (.db / .db.gz / .db.gz.enc)',
+          properties: ['openFile'],
+          filters: [
+            { name: '智慧收银备份文件', extensions: ['enc', 'gz', 'db'] },
+            { name: '全部文件', extensions: ['*'] },
+          ],
+        })
+      : { canceled: true, filePaths: [] };
+    if (res.canceled || res.filePaths.length === 0) {
+      return { filePath: null };
+    }
+    return { filePath: res.filePaths[0] ?? null };
+  });
+
+  registerIpc('backup:verifyFile', verifyBackupFileSchema, (input) => {
+    return new BackupService().verifyBackupFile(input);
+  });
+
+  registerIpc('backup:restore', restoreBackupSchema, (input) => {
+    return new BackupService().restoreFromBackup(input);
+  });
+
+  registerIpc('system:cleanLogs', cleanNonBusinessLogsSchema, (input) => {
+    return new BackupService().cleanNonBusinessLogs(input);
+  });
+
+  registerIpc('system:reinitData', systemDataReinitSchema, (input) => {
+    return new BackupService().reinitializeSystemData(input);
+  });
+
+  registerIpc('system:getAutoLaunch', null, () => {
+    return new PeripheralsService().getAutoLaunch();
+  });
+
+  registerIpc('system:setAutoLaunch', z.object({ openAtLogin: z.boolean() }), (input) => {
+    return new PeripheralsService().setAutoLaunch(input.openAtLogin);
+  });
+
+  registerIpc('hardware:listDisplays', null, () => {
+    return new PeripheralsService().listDisplays();
+  });
+
+  registerIpc('hardware:getCustomerDisplayConfig', null, () => {
+    return new PeripheralsService().getCustomerDisplayConfig();
+  });
+
+  registerIpc(
+    'hardware:updateCustomerDisplayConfig',
+    updateCustomerDisplayConfigSchema,
+    (input) => {
+      return new PeripheralsService().updateCustomerDisplayConfig(input);
+    },
+  );
+
+  registerIpc('hardware:openCustomerDisplayWindow', null, () => {
+    return new PeripheralsService().openCustomerDisplayWindow();
+  });
+
+  registerIpc('hardware:getCustomerDisplayState', null, () => {
+    return new PeripheralsService().getCustomerDisplayState();
+  });
+
+  registerIpc('hardware:pushCustomerDisplayState', pushCustomerDisplayStateSchema, (input) => {
+    return new PeripheralsService().pushCustomerDisplayState(input);
+  });
+
+  registerIpc('hardware:getScaleConfig', null, () => {
+    return new PeripheralsService().getScaleConfig();
+  });
+
+  registerIpc('hardware:updateScaleConfig', updateScaleConfigSchema, (input) => {
+    return new PeripheralsService().updateScaleConfig(input);
+  });
+
+  registerIpc('hardware:readScaleWeight', null, () => {
+    return new PeripheralsService().readScaleWeight();
+  });
+
+  registerIpc('hardware:getLabelPrinterConfig', null, () => {
+    return new PeripheralsService().getLabelPrinterConfig();
+  });
+
+  registerIpc('hardware:updateLabelPrinterConfig', updateLabelPrinterConfigSchema, (input) => {
+    return new PeripheralsService().updateLabelPrinterConfig(input);
+  });
+
+  registerIpc('hardware:printTsplLabels', printTsplLabelsSchema, (input) => {
+    return new PeripheralsService().printTsplLabels(input);
   });
 }

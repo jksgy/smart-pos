@@ -10,10 +10,15 @@ import { LockScreenModal } from './components/LockScreenModal';
 import { SupervisorAuthModal } from './components/SupervisorAuthModal';
 import { useAutoLock } from './hooks/useAutoLock';
 import { AdminLayoutPage } from './pages/admin/AdminLayoutPage';
+import { CustomerDisplayPage } from './pages/customer-display/CustomerDisplayPage';
 import { LoginPage } from './pages/login/LoginPage';
 import { PosWorkspacePage } from './pages/pos/PosWorkspacePage';
 import { SetupWizardPage } from './pages/setup/SetupWizardPage';
 import { useAppStore } from './stores/app-store';
+
+const IS_CUSTOMER_DISPLAY_WINDOW =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('window') === 'customer-display';
 
 export const App: React.FC = () => {
   const loading = useAppStore((s) => s.loading);
@@ -27,8 +32,17 @@ export const App: React.FC = () => {
   useAutoLock();
 
   useEffect(() => {
+    if (IS_CUSTOMER_DISPLAY_WINDOW) return;
     loadBootstrap();
   }, [loadBootstrap]);
+
+  if (IS_CUSTOMER_DISPLAY_WINDOW) {
+    return (
+      <ConfigProvider locale={zhCN}>
+        <CustomerDisplayPage />
+      </ConfigProvider>
+    );
+  }
 
   return (
     <ConfigProvider

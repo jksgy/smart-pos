@@ -12,8 +12,14 @@
 import path from 'path';
 import { app, BrowserWindow, shell } from 'electron';
 import { is } from '@electron-toolkit/utils';
-import { closeDatabase, initDatabase } from './db/client';
+import { closeDatabase, getDbContext, initDatabase } from './db/client';
+import { closeCustomerDisplayWindow } from './hardware/peripherals-service';
 import { registerAllIpcHandlers } from './ipc/register-handlers';
+import {
+  BackupService,
+  startAutoBackupScheduler,
+  stopAutoBackupScheduler,
+} from './services/backup-service';
 import { logger, setupLogger } from './utils/logger';
 import { initAppPaths } from './utils/paths';
 
@@ -118,7 +124,13 @@ if (gotTheLock) {
     logger.info(`SQLite 数据库已就绪 (WAL): ${paths.dbPath}`);
 
     registerAllIpcHandlers(logFilePath);
+    startAutoBackupScheduler();
     mainWindow = createMainWindow();
+    mainWindow.on('closed', () => {
+      mainWindow = null;
+      // 主收银窗口关闭时联动关闭副屏客显窗口，避免后台残留
+      closeCustomerDisplayWindow();
+    });
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -133,7 +145,35 @@ if (gotTheLock) {
     }
   });
 
-  app.on('before-quit', () => {
+  let shutdownBackupCompleted = false;
+
+  app.on('before-quit', (event) => {
+    stopAutoBackupScheduler();
+    closeCustomerDisplayWindow();
+
+    if (!shutdownBackupCompleted) {
+      try {
+        const ctx = getDbContext();
+        const backupSvc = new BackupService(ctx);
+        const policy = backupSvc.getPolicy(true);
+        if (policy.backupOnShutdown && ctx.dbPath !== ':memory:') {
+          event.preventDefault();
+          shutdownBackupCompleted = true;
+          logger.info('[Backup] 正在执行软件关闭前自动安全热备份...');
+          backupSvc
+            .createBackup({ trigger: 'shutdown', skipAuth: true })
+            .catch((e) => logger.warn('[Backup] 关闭前自动备份跳过:', e))
+            .finally(() => {
+              closeDatabase();
+              app.quit();
+            });
+          return;
+        }
+      } catch {
+        // 数据库尚未初始化或已关闭时直接继续退出
+      }
+    }
+
     logger.info('正在安全关闭数据库连接...');
     closeDatabase();
   });

@@ -9,7 +9,6 @@ import {
   Button,
   Card,
   Col,
-  Descriptions,
   Form,
   Input,
   InputNumber,
@@ -20,15 +19,12 @@ import {
   Space,
   Switch,
   Tabs,
-  Tag,
   Typography,
   message,
 } from 'antd';
 import {
   SaveOutlined,
   PrinterOutlined,
-  DeleteOutlined,
-  CheckCircleOutlined,
 } from '@ant-design/icons';
 import {
   BusinessSettings,
@@ -41,6 +37,8 @@ import type { UpdateStoreInput, UpdateTerminalInput } from '@shared/validation/s
 import { invokeIpc, showAppError } from '../../api/ipc-client';
 import { useHasPermission } from '../../components/PermissionGuard';
 import { useAppStore } from '../../stores/app-store';
+import { BackupAndDataTab } from './settings/BackupAndDataTab';
+import { PeripheralsTab } from './settings/PeripheralsTab';
 
 const HOTKEY_LABELS: Record<HotkeyAction, string> = {
   help: '打开快捷键帮助',
@@ -64,25 +62,18 @@ export const SettingsPage: React.FC = () => {
   const businessSettings = useAppStore((s) => s.businessSettings);
   const printerConfig = useAppStore((s) => s.printerConfig);
   const hotkeys = useAppStore((s) => s.hotkeys);
-  const appVersion = useAppStore((s) => s.appVersion);
-  const dbPath = useAppStore((s) => s.dbPath);
-  const logPath = useAppStore((s) => s.logPath);
-  const integrityOk = useAppStore((s) => s.integrityOk);
-  const hasDemoData = useAppStore((s) => s.hasDemoData);
 
   const updateStoreState = useAppStore((s) => s.updateStoreState);
   const updateTerminalState = useAppStore((s) => s.updateTerminalState);
   const updateBusinessState = useAppStore((s) => s.updateBusinessState);
   const updatePrinterState = useAppStore((s) => s.updatePrinterState);
   const updateHotkeysState = useAppStore((s) => s.updateHotkeysState);
-  const setHasDemoData = useAppStore((s) => s.setHasDemoData);
 
   const canStore = useHasPermission('setting.store.manage');
   const canTerminal = useHasPermission('setting.terminal.manage');
   const canBusiness = useHasPermission('setting.business.manage');
   const canHardware = useHasPermission('setting.hardware.manage');
   const canHotkey = useHasPermission('setting.hotkey.manage');
-  const canClearDemo = useHasPermission('system.demo.clear');
 
   const [storeForm] = Form.useForm<UpdateStoreInput>();
   const [termForm] = Form.useForm<UpdateTerminalInput>();
@@ -92,8 +83,6 @@ export const SettingsPage: React.FC = () => {
 
   const [systemPrinters, setSystemPrinters] = useState<string[]>([]);
   const [previewText, setPreviewText] = useState<string | null>(null);
-  const [clearDemoModal, setClearDemoModal] = useState(false);
-  const [confirmClearText, setConfirmClearText] = useState('');
 
   useEffect(() => {
     if (store) {
@@ -194,23 +183,6 @@ export const SettingsPage: React.FC = () => {
     if (!res.ok) return showAppError(res.error);
     updateHotkeysState(res.data);
     message.success('收银台快捷键已更新');
-  };
-
-  const handleClearDemo = async (): Promise<void> => {
-    if (confirmClearText !== '确认清除演示数据') {
-      message.warning('请准确输入：确认清除演示数据');
-      return;
-    }
-    const res = await invokeIpc('system:clearDemoData', {
-      confirmText: '确认清除演示数据',
-    });
-    if (!res.ok) return showAppError(res.error);
-    setClearDemoModal(false);
-    setConfirmClearText('');
-    setHasDemoData(false);
-    message.success(
-      `演示数据已清除（共下架清理 ${res.data.removedProducts} 个演示商品、${res.data.removedMembers} 位演示会员）`,
-    );
   };
 
   return (
@@ -492,6 +464,11 @@ export const SettingsPage: React.FC = () => {
             ),
           },
           {
+            key: 'peripherals',
+            label: '客显、电子秤与标签机',
+            children: <PeripheralsTab />,
+          },
+          {
             key: 'hotkeys',
             label: '快捷键自定义',
             children: (
@@ -529,49 +506,9 @@ export const SettingsPage: React.FC = () => {
             ),
           },
           {
-            key: 'about',
-            label: '数据管理与关于',
-            children: (
-              <div style={{ maxWidth: 760 }}>
-                <Descriptions title="系统运行环境诊断" bordered column={1} size="middle">
-                  <Descriptions.Item label="软件版本">智慧收银 本地单机版 v{appVersion}</Descriptions.Item>
-                  <Descriptions.Item label="SQLite 数据库文件">
-                    <span className="selectable-text">{dbPath}</span>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="运行日志文件路径">
-                    <span className="selectable-text">{logPath}</span>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="数据库完整性自检 (PRAGMA integrity_check)">
-                    {integrityOk ? (
-                      <Tag icon={<CheckCircleOutlined />} color="success">
-                        自检通过 (WAL 事务保护已开启)
-                      </Tag>
-                    ) : (
-                      <Tag color="error">发现异常，请尽快执行备份恢复</Tag>
-                    )}
-                  </Descriptions.Item>
-                </Descriptions>
-
-                {hasDemoData && canClearDemo && (
-                  <Card
-                    size="small"
-                    title="清理开箱演示数据"
-                    style={{ marginTop: 20, borderColor: '#fca5a5' }}
-                  >
-                    <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-                      当前系统中包含首次向导生成的 50 个演示商品与 10 位演示会员。正式营业前可点击下方按钮一键清除。
-                    </Typography.Paragraph>
-                    <Button
-                      danger
-                      icon={<DeleteOutlined />}
-                      onClick={() => setClearDemoModal(true)}
-                    >
-                      一键清除演示数据
-                    </Button>
-                  </Card>
-                )}
-              </div>
-            ),
+            key: 'backup_data',
+            label: '数据备份与安全恢复',
+            children: <BackupAndDataTab />,
           },
         ]}
       />
@@ -583,28 +520,6 @@ export const SettingsPage: React.FC = () => {
         footer={<Button type="primary" onClick={() => setPreviewText(null)}>关闭</Button>}
       >
         <pre className="receipt-preview-box">{previewText}</pre>
-      </Modal>
-
-      <Modal
-        open={clearDemoModal}
-        title="二次确认：一键清除演示数据"
-        okText="确认清除"
-        okButtonProps={{ danger: true }}
-        onOk={handleClearDemo}
-        onCancel={() => setClearDemoModal(false)}
-      >
-        <Alert
-          type="warning"
-          showIcon
-          message="该操作将下架并清理初始化时生成的演示商品、分类、供应商与演示会员。请在下方输入框输入「确认清除演示数据」以继续："
-          style={{ marginBottom: 12 }}
-        />
-        <Input
-          size="large"
-          value={confirmClearText}
-          onChange={(e) => setConfirmClearText(e.target.value)}
-          placeholder="请输入：确认清除演示数据"
-        />
       </Modal>
     </Card>
   );
