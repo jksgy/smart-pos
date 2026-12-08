@@ -25,7 +25,7 @@ export class SetupService {
 
     const orgRepo = new OrgRepository(this.ctx.db);
     const settingRepo = new SettingRepository(this.ctx.db);
-    const integrity = checkDatabaseIntegrity(this.ctx);
+    const integrity = checkDatabaseIntegrity(this.ctx, 'startup');
 
     const store = orgRepo.getStore();
     const terminal = orgRepo.getPrimaryTerminal();

@@ -11,7 +11,7 @@ files:
   - '!docs/*'
   - '!scripts/*'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
-  - '!{.eslintignore,eslint.config.mjs,.prettierrc,drizzle.config.ts,vitest.config.ts}'
+  - '!{.eslintignore,eslint.config.mjs,.prettierrc,drizzle.config.ts,vitest.config.ts,vitest.bench.config.ts}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - '**/*.node'

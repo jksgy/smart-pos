@@ -51,10 +51,12 @@ interface RawBarcodeRow {
 
 interface SearchEntry {
   hit: PosSkuHitDTO;
-  /** 预计算小写检索串：条码 + 编码 + 拼音 + 名称 */
+  /** 预计算小写检索串：条码 + 编码 + 拼音 + 名称（搜索循环内零数组分配） */
   exactCodesLower: string[];
+  pinyinTokens: string[];
   pinyinLower: string;
   nameLower: string;
+  codesJoined: string;
 }
 
 function calcElapsedMs(t0: number): number {
@@ -179,15 +181,22 @@ class ProductIndexCache {
         }
       }
 
+      const exactCodesLower = [
+        ...barcodes.map((b) => b.toLowerCase()),
+        r.product_code.toLowerCase(),
+        r.sku_code.toLowerCase(),
+      ];
+      const pinyinLower = r.pinyin.toLowerCase();
+
       nextEntries.push({
         hit,
-        exactCodesLower: [
-          ...barcodes.map((b) => b.toLowerCase()),
-          r.product_code.toLowerCase(),
-          r.sku_code.toLowerCase(),
-        ],
-        pinyinLower: r.pinyin.toLowerCase(),
+        exactCodesLower,
+        pinyinTokens: pinyinLower.includes('|')
+          ? pinyinLower.split('|').filter(Boolean)
+          : [pinyinLower],
+        pinyinLower,
         nameLower: `${r.name} ${r.short_name} ${r.spec_text}`.toLowerCase(),
+        codesJoined: exactCodesLower.join(' '),
       });
     }
 
@@ -284,14 +293,14 @@ class ProductIndexCache {
         tier1Exact.push(entry.hit);
       } else if (
         entry.pinyinLower.startsWith(q) ||
-        entry.pinyinLower.split('|').some((py) => py.startsWith(q)) ||
+        entry.pinyinTokens.some((py) => py.startsWith(q)) ||
         entry.exactCodesLower.some((c) => c.startsWith(q))
       ) {
         tier2Prefix.push(entry.hit);
       } else if (
         entry.nameLower.includes(q) ||
         entry.pinyinLower.includes(q) ||
-        entry.exactCodesLower.some((c) => c.includes(q))
+        entry.codesJoined.includes(q)
       ) {
         tier3Contains.push(entry.hit);
       }

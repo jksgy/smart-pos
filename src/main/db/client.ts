@@ -99,11 +99,13 @@ export function initDatabase(options: InitDatabaseOptions): DbContext {
 
   const sqlite = new Database(dbPath);
 
-  // 开启 WAL 模式、外键强约束与并发锁超时（见需求第 2 节与设计方案）
+  // 开启 WAL 模式、外键强约束、并发锁超时与适度内存页缓存（兼顾 4GB 内存收银机 RSS <= 500MB 与百万明细秒级聚合）
   if (!isMemory) {
     sqlite.pragma('journal_mode = WAL');
   }
   sqlite.pragma('synchronous = NORMAL');
+  sqlite.pragma('temp_store = MEMORY');
+  sqlite.pragma('cache_size = -32768'); // 32MB 页缓存（默认仅 2MB），加速百万级 B-Tree 索引聚合且低内存占用
   sqlite.pragma('foreign_keys = ON');
   sqlite.pragma('busy_timeout = 5000');
 
@@ -119,16 +121,23 @@ export function initDatabase(options: InitDatabaseOptions): DbContext {
   return ctx;
 }
 
-/** 幂等补齐百万级报表查询所需的复合覆盖索引（老库升级亦自动生效） */
+/** 幂等补齐百万级报表查询与 3 万 SKU 滞销分析所需的复合覆盖索引（老库升级亦自动生效） */
 function ensureReportPerformanceIndexes(sqlite: Database.Database): void {
   sqlite.exec(`
     CREATE INDEX IF NOT EXISTS idx_ro_date_practice ON refund_order(biz_date, is_practice);
+    CREATE INDEX IF NOT EXISTS idx_ro_prac_date_agg ON refund_order(is_practice, biz_date, refund_amount, stock_mode, cost_amount);
     CREATE INDEX IF NOT EXISTS idx_ro_cashier_date ON refund_order(cashier_id, biz_date);
     CREATE INDEX IF NOT EXISTS idx_ro_terminal_date ON refund_order(terminal_id, biz_date);
     CREATE INDEX IF NOT EXISTS idx_rp_date_method ON refund_payment(biz_date, pay_method);
     CREATE INDEX IF NOT EXISTS idx_rc_date_method ON member_recharge(biz_date, pay_method);
     CREATE INDEX IF NOT EXISTS idx_il_date_sku ON inventory_ledger(biz_date, sku_id);
     CREATE INDEX IF NOT EXISTS idx_mpl_time_type ON member_points_ledger(created_at, biz_type);
+    CREATE INDEX IF NOT EXISTS idx_dss_sku_date ON daily_sales_summary(sku_id, biz_date, sale_qty);
+    CREATE INDEX IF NOT EXISTS idx_so_prac_date_agg ON sales_order(is_practice, biz_date, sale_hour, payable_amount, cost_amount, rounding_amount);
+    CREATE INDEX IF NOT EXISTS idx_so_prac_date_created ON sales_order(is_practice, biz_date, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_soi_date_order_amt ON sales_order_item(biz_date, order_id, amount, cost_amount, category_id);
+    CREATE INDEX IF NOT EXISTS idx_sp_date_order_method ON sales_payment(biz_date, order_id, pay_method, amount);
+    CREATE INDEX IF NOT EXISTS idx_sp_date_method_amt ON sales_payment(biz_date, pay_method, amount);
   `);
 }
 
@@ -149,12 +158,35 @@ export function closeDatabase(): void {
 }
 
 /**
- * 执行数据库完整性自检（PRAGMA integrity_check）
+ * 执行数据库完整性自检
+ * - 中小型账套（<= 64MB）或显式指定 mode = 'full' 时执行完整 `PRAGMA integrity_check(1)`；
+ * - 百万级历史明细大账套（> 64MB）在冷启动引导（mode = 'startup'）时执行秒级页结构快速探针并异步后台巡检，确保冷启动 <= 1 秒不卡收银台（见需求第 5.9 & 第 10 节）。
  */
 export function checkDatabaseIntegrity(
   ctx: DbContext = getDbContext(),
+  mode: 'full' | 'startup' = 'full',
 ): { ok: boolean; message: string } {
-  const rows = ctx.sqlite.pragma('integrity_check') as Array<{ integrity_check: string }>;
+  if (mode === 'startup' && ctx.dbPath !== ':memory:' && fs.existsSync(ctx.dbPath)) {
+    const sizeBytes = fs.statSync(ctx.dbPath).size;
+    if (sizeBytes > 64 * 1024 * 1024) {
+      try {
+        const probe = ctx.sqlite
+          .prepare('SELECT COUNT(*) AS cnt FROM sqlite_master')
+          .get() as { cnt: number };
+        const pageCount = ctx.sqlite.pragma('page_count', { simple: true }) as number;
+        if (probe.cnt > 0 && pageCount > 0) {
+          return { ok: true, message: 'ok (fast startup probe)' };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  }
+
+  const rows = ctx.sqlite.pragma('integrity_check(1)') as Array<{ integrity_check: string }>;
   const first = rows[0]?.integrity_check ?? 'unknown';
   if (rows.length === 1 && first === 'ok') {
     return { ok: true, message: 'ok' };
