@@ -80,6 +80,13 @@ import {
   verifyBackupFileSchema,
 } from '@shared/validation/backup-hardware-schemas';
 import {
+  approveLanPeerSchema,
+  discoverLanHostsSchema,
+  switchTerminalModeSchema,
+  updateLanClientConfigSchema,
+  updateLanHostConfigSchema,
+} from '@shared/validation/lan-schemas';
+import {
   createCouponsSchema,
   listCouponsSchema,
   listPromotionsSchema,
@@ -124,6 +131,7 @@ import { AuthService } from '../services/auth-service';
 import { BackupService } from '../services/backup-service';
 import { CatalogService } from '../services/catalog-service';
 import { PeripheralsService } from '../hardware/peripherals-service';
+import { lanClusterManager } from '../lan/lan-cluster-service';
 import { CreditService } from '../services/credit-service';
 import { EmployeeService } from '../services/employee-service';
 import { MemberService } from '../services/member-service';
@@ -247,9 +255,11 @@ export function registerAllIpcHandlers(logFilePath: string): void {
     return svc.updateStore(input);
   });
 
-  registerIpc('setting:updateTerminal', updateTerminalSchema, (input) => {
+  registerIpc('setting:updateTerminal', updateTerminalSchema, async (input) => {
     const svc = new SettingService();
-    return svc.updateTerminal(input);
+    const updated = svc.updateTerminal(input);
+    await lanClusterManager.bootByCurrentMode();
+    return updated;
   });
 
   registerIpc('setting:updateBusiness', updateBusinessSettingsSchema, (input) => {
@@ -1093,5 +1103,42 @@ export function registerAllIpcHandlers(logFilePath: string): void {
 
   registerIpc('hardware:printTsplLabels', printTsplLabelsSchema, (input) => {
     return new PeripheralsService().printTsplLabels(input);
+  });
+
+  // ==================== 11. 第 10 阶段：局域网一主多副多收银机协同模式 ====================
+  registerIpc('lan:getStatus', null, () => {
+    return lanClusterManager.getRuntimeStatus();
+  });
+
+  registerIpc('lan:switchMode', switchTerminalModeSchema, (input) => {
+    return lanClusterManager.switchMode(input);
+  });
+
+  registerIpc('lan:updateHostConfig', updateLanHostConfigSchema, (input) => {
+    return lanClusterManager.updateHostConfig(input);
+  });
+
+  registerIpc('lan:regenerateSecret', null, () => {
+    return lanClusterManager.regenerateSharedSecret();
+  });
+
+  registerIpc('lan:approvePeer', approveLanPeerSchema, (input) => {
+    return lanClusterManager.approveOrRevokePeer(input);
+  });
+
+  registerIpc('lan:discoverHosts', discoverLanHostsSchema, (input) => {
+    return lanClusterManager.discoverHosts(input);
+  });
+
+  registerIpc('lan:updateClientAndConnect', updateLanClientConfigSchema, (input) => {
+    return lanClusterManager.updateClientConfigAndConnect(input);
+  });
+
+  registerIpc('lan:syncSnapshotNow', null, () => {
+    return lanClusterManager.syncSnapshotNow();
+  });
+
+  registerIpc('lan:flushOutboxNow', null, () => {
+    return lanClusterManager.flushOutboxNow();
   });
 }

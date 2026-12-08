@@ -416,23 +416,25 @@ export class BackupService {
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      logger.error('[Backup] 创建备份失败:', err);
-      this.ctx.db
-        .insert(schema.backupRecord)
-        .values({
-          filePath: '',
-          fileSize: 0,
-          trigger,
-          compressed: policy.compress ? 1 : 0,
-          encrypted: useEncrypt ? 1 : 0,
-          sha256: null,
-          status: 'failed',
-          error: errMsg,
-          createdBy: operatorId,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      if (this.ctx.sqlite.open) {
+        logger.error('[Backup] 创建备份失败:', err);
+        this.ctx.db
+          .insert(schema.backupRecord)
+          .values({
+            filePath: '',
+            fileSize: 0,
+            trigger,
+            compressed: policy.compress ? 1 : 0,
+            encrypted: useEncrypt ? 1 : 0,
+            sha256: null,
+            status: 'failed',
+            error: errMsg,
+            createdBy: operatorId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      }
       throw err;
     } finally {
       if (fs.existsSync(tempSnapshotPath)) {
@@ -765,7 +767,11 @@ export function triggerAutoBackupAfterSettlement(ctx: DbContext): void {
     void svc
       .createBackup({ trigger: 'settlement', skipAuth: true })
       .then((rec) => logger.info(`[Backup] 营业日结后自动热备完成: ${rec.filePath}`))
-      .catch((e) => logger.warn('[Backup] 营业日结后自动热备跳过:', e));
+      .catch((e) => {
+        if (ctx.sqlite.open) {
+          logger.warn('[Backup] 营业日结后自动热备跳过:', e);
+        }
+      });
   } catch (err) {
     logger.warn('[Backup] 检查日结自动备份策略跳过:', err);
   }

@@ -51,6 +51,7 @@ import { SettingRepository } from '../db/repositories/setting-repo';
 import * as schema from '../db/schema';
 import { toPinyinInitials } from '../db/seed';
 import { receiptPrintQueue } from '../hardware/printer/receipt-printer-service';
+import { lanClusterManager, LanClusterService } from '../lan/lan-cluster-service';
 import { productIndexCache } from './product-index-cache';
 import {
   computeMemberPromoUsedQtyMapFromDb,
@@ -66,7 +67,10 @@ interface StockDeductUnit {
 }
 
 export class PosService {
-  constructor(private readonly ctx: DbContext = getDbContext()) {}
+  constructor(
+    private readonly ctx: DbContext = getDbContext(),
+    private readonly lanSvc: LanClusterService = lanClusterManager,
+  ) {}
 
   /** 收银台初始化加载：支付方式、快捷商品面板、当班状态、未完成崩溃恢复购物车、挂单计数与生效促销 */
   getInitData(): {
@@ -1260,6 +1264,109 @@ export class PosService {
         // 15. 清空当前购物车持久化表
         posRepo.clearCurrentCart(session.terminal.id);
 
+        // 15.5 局域网副机模式下：将本单原子写入本地 sync_outbox 待上传队列（主机在线秒级直传，断网自动离线暂存防丢单）
+        const curPrimaryTerm = txCtx.db
+          .select()
+          .from(schema.posTerminal)
+          .where(eq(schema.posTerminal.id, session.terminal.id))
+          .get();
+
+        if (curPrimaryTerm?.mode === 'client') {
+          const clientCfg = this.lanSvc.readClientConfig();
+          let creditAccName: string | null = null;
+          if (totalCreditPayFen > 0 && input.creditAccountId) {
+            const caRow = txCtx.db
+              .select({ name: schema.creditAccount.name })
+              .from(schema.creditAccount)
+              .where(eq(schema.creditAccount.id, input.creditAccountId))
+              .get();
+            creditAccName = caRow?.name ?? null;
+          }
+
+          let authEmpCode: string | null = null;
+          if (authorizerId) {
+            const authEmp = txCtx.db
+              .select({ code: schema.employee.code })
+              .from(schema.employee)
+              .where(eq(schema.employee.id, authorizerId))
+              .get();
+            authEmpCode = authEmp?.code ?? null;
+          }
+
+          this.lanSvc.enqueueOrderInTx(txCtx, {
+            orderId,
+            orderNo,
+            clientCode: curPrimaryTerm.code,
+            clientName: curPrimaryTerm.name,
+            deviceFingerprint: clientCfg.deviceFingerprint,
+            cashierCode: session.employee.code,
+            authorizerCode: authEmpCode,
+            memberCardNo: input.cart.member?.cardNo ?? null,
+            bizDate,
+            saleHour: shanghaiParts.hour,
+            isPractice,
+            isOfflineUpload: false,
+            lineCount: calc.lineCount,
+            totalQty: calc.totalQtyMilli,
+            originalAmount: calc.originalAmountFen,
+            promoDiscount: calc.promoDiscountFen,
+            memberDiscount: calc.memberDiscountFen,
+            manualDiscount: calc.manualDiscountFen,
+            couponDiscount: calc.couponDiscountFen,
+            roundingAmount: calc.roundingAmountFen,
+            payableAmount: calc.payableAmountFen,
+            paidAmount: payPlan.paidTotalTenderedFen,
+            changeAmount: payPlan.changeAmountFen,
+            pointsEarned,
+            remark: input.cart.remark,
+            createdAt: now,
+            items: calc.lines.map((l) => ({
+              lineNo: l.lineNo,
+              skuId: l.skuId,
+              productId: l.productId,
+              categoryId: l.categoryId,
+              brandId: l.brandId,
+              barcode: l.barcode,
+              productName: l.productName,
+              specText: l.specText,
+              unitName: l.unitName,
+              itemType: l.isGift ? 'gift' : l.itemType,
+              qty: l.qtyMilli,
+              retailPrice: l.retailPriceFen,
+              salePrice: l.effectiveUnitPriceFen,
+              originalAmount: l.originalAmountFen,
+              lineDiscount: l.lineDiscountFen,
+              allocDiscount: l.allocDiscountFen,
+              amount: l.finalAmountFen,
+              isGift: l.isGift ? 1 : 0,
+              earnPoints: l.earnPoints ? 1 : 0,
+            })),
+            payments: payPlan.items.map((p) => ({
+              payMethod: p.payMethod,
+              amount: p.amountFen,
+              tenderedAmount: p.tenderedAmountFen,
+              refNo: p.refNo,
+              pointsUsed:
+                p.payMethod === 'points'
+                  ? calcPointsNeededForFen(p.amountFen, bizSettings.pointsRedeemRate)
+                  : null,
+              creditAccountName: p.payMethod === 'credit' ? creditAccName : null,
+            })),
+            discounts: calc.discounts.map((d) => ({
+              sourceType: d.sourceType,
+              promotionId: d.promotionId ?? null,
+              name: d.name,
+              amount: d.amountFen,
+              detail: d.couponCode ?? d.detail ?? null,
+              couponCode: d.couponCode ?? null,
+              lineAllocs: (d.lineAllocs ?? []).map((la) => ({
+                lineNo: la.lineNo,
+                amount: la.amountFen,
+              })),
+            })),
+          });
+        }
+
         const savedOrder = txCtx.db
           .select()
           .from(schema.salesOrder)
@@ -1277,9 +1384,10 @@ export class PosService {
       { ctx: this.ctx, fullSync: true },
     );
 
-    // 事务已安全提交！刷新内存商品库存快照并异步入队小票打印与钱箱脉冲
+    // 事务已安全提交！刷新内存商品库存快照、触发局域网多机实时同步，并异步入队小票打印与钱箱脉冲
     if (!txResult.alreadyExisted) {
       productIndexCache.rebuild(this.ctx);
+      this.lanSvc.notifyLocalBusinessCommitted('pos_checkout');
     }
 
     const shouldOpenDrawer =

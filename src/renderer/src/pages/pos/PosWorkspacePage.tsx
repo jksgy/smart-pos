@@ -55,12 +55,15 @@ import {
   TagOutlined,
   DesktopOutlined,
   DashboardOutlined,
+  WifiOutlined,
+  DisconnectOutlined,
 } from '@ant-design/icons';
 import { bpToFoldString, fenToYuanString, milliToQtyString, yuanToFen } from '@shared/money';
 import { hasPermission } from '@shared/permissions';
 import { calculateCart } from '@shared/pricing/cart-calculator';
 import type { PosSkuHitDTO } from '@shared/types/product';
 import type { StockAlertDigestDTO } from '@shared/types/inventory';
+import type { LanRuntimeStatusDTO } from '@shared/types/lan';
 import { formatDateTime } from '@shared/utils/biz-date';
 import { generateUuidV7 } from '@shared/utils/uuid';
 import { invokeIpc, showAppError } from '../../api/ipc-client';
@@ -189,6 +192,9 @@ export const PosWorkspacePage: React.FC = () => {
   const [manualCouponYuan, setManualCouponYuan] = useState('');
   const [verifyingCoupon, setVerifyingCoupon] = useState(false);
 
+  // 第 10 阶段：局域网一主多副实时联机与临时离线收银状态监控
+  const [lanStatus, setLanStatus] = useState<LanRuntimeStatusDTO | null>(null);
+
   const scanInputRef = useRef<InputRef>(null);
   const searchInputRef = useRef<InputRef>(null);
   const priceQueryInputRef = useRef<InputRef>(null);
@@ -249,6 +255,33 @@ export const PosWorkspacePage: React.FC = () => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // 第 10 阶段：定时轮询局域网主/副机连接状态与离线队列待传订单数（副机恢复在线时自动刷新收银台促销缓存）
+  useEffect(() => {
+    let active = true;
+    const pollLan = (): void => {
+      invokeIpc('lan:getStatus').then((res) => {
+        if (!active || !res.ok) return;
+        setLanStatus((prev) => {
+          if (
+            prev &&
+            prev.mode === 'client' &&
+            prev.lastSyncAt !== res.data.lastSyncAt &&
+            res.data.clientState === 'online'
+          ) {
+            void refreshPromotions();
+          }
+          return res.data;
+        });
+      });
+    };
+    pollLan();
+    const lanTimer = setInterval(pollLan, 5000);
+    return () => {
+      active = false;
+      clearInterval(lanTimer);
+    };
+  }, [refreshPromotions]);
 
   // 第 9 阶段：购物车与会员变动时自动向双屏 LCD 客显与串口 VFD 客显实时推送
   useEffect(() => {
@@ -714,6 +747,25 @@ export const PosWorkspacePage: React.FC = () => {
         </div>
       )}
 
+      {/* 第 10 阶段：副机断网临时离线收银模式强提示横幅 */}
+      {lanStatus?.mode === 'client' && lanStatus.clientState !== 'online' && (
+        <div
+          style={{
+            background: lanStatus.clientState === 'offline_degraded' ? '#ea580c' : '#2563eb',
+            color: '#ffffff',
+            textAlign: 'center',
+            padding: '5px 14px',
+            fontWeight: 600,
+            fontSize: 13,
+          }}
+        >
+          <DisconnectOutlined />{' '}
+          {lanStatus.clientState === 'offline_degraded'
+            ? `与收银主机连接已断开，已自动进入【临时离线收银模式】：使用本地缓存商品与价格正常收银，当前离线待上传订单 ${lanStatus.pendingOutboxCount} 笔（主机恢复后自动防重上传）`
+            : `局域网副机状态：${lanStatus.clientStateMessage}`}
+        </div>
+      )}
+
       {/* 崩溃恢复横幅 */}
       {restoredBanner && (
         <Alert
@@ -743,6 +795,23 @@ export const PosWorkspacePage: React.FC = () => {
           <Tag color="blue" style={{ margin: 0 }}>
             机号 {session.terminal.code}
           </Tag>
+          {lanStatus?.mode === 'host' && (
+            <Tag color="success" icon={<WifiOutlined />} style={{ margin: 0 }}>
+              主机在线 ({lanStatus.connectedWsClientCount}副机)
+              {lanStatus.pendingApprovalCount > 0 ? ` · ${lanStatus.pendingApprovalCount}待批` : ''}
+            </Tag>
+          )}
+          {lanStatus?.mode === 'client' && (
+            <Tag
+              color={lanStatus.clientState === 'online' ? 'success' : 'warning'}
+              icon={lanStatus.clientState === 'online' ? <WifiOutlined /> : <DisconnectOutlined />}
+              style={{ margin: 0 }}
+            >
+              {lanStatus.clientState === 'online'
+                ? '副机实时同步'
+                : `离线收银(待传${lanStatus.pendingOutboxCount})`}
+            </Tag>
+          )}
           <Tag color="cyan" style={{ margin: 0 }}>
             {session.employee.name} ({session.employee.code})
           </Tag>
@@ -1431,6 +1500,9 @@ export const PosWorkspacePage: React.FC = () => {
           setCheckoutOpen(false);
           clearCartAndNewId(false);
           void initPosData();
+          void invokeIpc('lan:getStatus').then((r) => {
+            if (r.ok) setLanStatus(r.data);
+          });
           setTimeout(() => scanInputRef.current?.focus(), 60);
         }}
       />

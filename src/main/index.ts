@@ -15,6 +15,7 @@ import { is } from '@electron-toolkit/utils';
 import { closeDatabase, getDbContext, initDatabase } from './db/client';
 import { closeCustomerDisplayWindow } from './hardware/peripherals-service';
 import { registerAllIpcHandlers } from './ipc/register-handlers';
+import { lanClusterManager } from './lan/lan-cluster-service';
 import {
   BackupService,
   startAutoBackupScheduler,
@@ -125,6 +126,9 @@ if (gotTheLock) {
 
     registerAllIpcHandlers(logFilePath);
     startAutoBackupScheduler();
+    void lanClusterManager
+      .bootByCurrentMode()
+      .catch((e) => logger.warn('[LAN] 启动局域网多机服务提示:', e));
     mainWindow = createMainWindow();
     mainWindow.on('closed', () => {
       mainWindow = null;
@@ -149,6 +153,7 @@ if (gotTheLock) {
 
   app.on('before-quit', (event) => {
     stopAutoBackupScheduler();
+    void lanClusterManager.shutdown();
     closeCustomerDisplayWindow();
 
     if (!shutdownBackupCompleted) {

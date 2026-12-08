@@ -38,6 +38,7 @@ import { invokeIpc, showAppError } from '../../api/ipc-client';
 import { useHasPermission } from '../../components/PermissionGuard';
 import { useAppStore } from '../../stores/app-store';
 import { BackupAndDataTab } from './settings/BackupAndDataTab';
+import { LanMultiPosTab } from './settings/LanMultiPosTab';
 import { PeripheralsTab } from './settings/PeripheralsTab';
 
 const HOTKEY_LABELS: Record<HotkeyAction, string> = {
@@ -246,8 +247,8 @@ export const SettingsPage: React.FC = () => {
                       <Select
                         options={[
                           { value: 'standalone', label: '纯单机独立运行模式' },
-                          { value: 'host', label: '局域网多机 - 主机模式（第 10 阶段启用）' },
-                          { value: 'client', label: '局域网多机 - 副机模式（第 10 阶段启用）' },
+                          { value: 'host', label: '局域网多机 - 主机模式（保存唯一主数据库）' },
+                          { value: 'client', label: '局域网多机 - 副机模式（自动同步与离线收银）' },
                         ]}
                       />
                     </Form.Item>
@@ -504,6 +505,11 @@ export const SettingsPage: React.FC = () => {
                 )}
               </Form>
             ),
+          },
+          {
+            key: 'lan_cluster',
+            label: '局域网多机协同',
+            children: <LanMultiPosTab />,
           },
           {
             key: 'backup_data',

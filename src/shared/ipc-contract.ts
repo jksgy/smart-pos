@@ -111,6 +111,17 @@ import type {
   TsplPrintResultDTO,
 } from './types/backup-hardware';
 import type {
+  DiscoveredLanHostDTO,
+  LanRuntimeStatusDTO,
+} from './types/lan';
+import type {
+  ApproveLanPeerInput,
+  DiscoverLanHostsInput,
+  SwitchTerminalModeInput,
+  UpdateLanClientConfigInput,
+  UpdateLanHostConfigInput,
+} from './validation/lan-schemas';
+import type {
   CleanNonBusinessLogsInput,
   CreateManualBackupInput,
   PrintTsplLabelsInput,
@@ -532,6 +543,20 @@ export interface IpcContractMap {
     res: LabelPrinterConfig;
   };
   'hardware:printTsplLabels': { req: PrintTsplLabelsInput; res: TsplPrintResultDTO };
+
+  // ==================== 第 10 阶段：局域网一主多副多收银机协同模式 ====================
+  'lan:getStatus': { req: void; res: LanRuntimeStatusDTO };
+  'lan:switchMode': { req: SwitchTerminalModeInput; res: LanRuntimeStatusDTO };
+  'lan:updateHostConfig': { req: UpdateLanHostConfigInput; res: LanRuntimeStatusDTO };
+  'lan:regenerateSecret': { req: void; res: { sharedSecret: string } };
+  'lan:approvePeer': { req: ApproveLanPeerInput; res: LanRuntimeStatusDTO };
+  'lan:discoverHosts': { req: DiscoverLanHostsInput; res: DiscoveredLanHostDTO[] };
+  'lan:updateClientAndConnect': { req: UpdateLanClientConfigInput; res: LanRuntimeStatusDTO };
+  'lan:syncSnapshotNow': { req: void; res: LanRuntimeStatusDTO };
+  'lan:flushOutboxNow': {
+    req: void;
+    res: { uploadedCount: number; remainingCount: number; status: LanRuntimeStatusDTO };
+  };
 }
 
 export type IpcChannel = keyof IpcContractMap;
@@ -716,6 +741,15 @@ export const ALLOWED_IPC_CHANNELS: readonly IpcChannel[] = [
   'hardware:getLabelPrinterConfig',
   'hardware:updateLabelPrinterConfig',
   'hardware:printTsplLabels',
+  'lan:getStatus',
+  'lan:switchMode',
+  'lan:updateHostConfig',
+  'lan:regenerateSecret',
+  'lan:approvePeer',
+  'lan:discoverHosts',
+  'lan:updateClientAndConnect',
+  'lan:syncSnapshotNow',
+  'lan:flushOutboxNow',
 ] as const;
 
 export interface PosBridgeApi {

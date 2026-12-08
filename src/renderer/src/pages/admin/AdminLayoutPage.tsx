@@ -4,6 +4,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Badge,
   Breadcrumb,
   Button,
@@ -38,6 +39,7 @@ import {
 } from '@ant-design/icons';
 import { hasPermission, PermissionCode } from '@shared/permissions';
 import type { StockAlertDigestDTO } from '@shared/types/inventory';
+import type { LanRuntimeStatusDTO } from '@shared/types/lan';
 import { invokeIpc } from '../../api/ipc-client';
 import { useAppStore } from '../../stores/app-store';
 import { AuditLogsPage } from './AuditLogsPage';
@@ -175,29 +177,40 @@ export const AdminLayoutPage: React.FC = () => {
   const [activeKey, setActiveKey] = useState<string>(() => visibleMenus[0]?.key ?? 'products');
   const [alertDigest, setAlertDigest] = useState<StockAlertDigestDTO | null>(null);
   const [alertModalOpen, setAlertModalOpen] = useState(false);
+  const [lanStatus, setLanStatus] = useState<LanRuntimeStatusDTO | null>(null);
 
   useEffect(() => {
     let active = true;
-    invokeIpc('stock:alertDigest').then((res) => {
-      if (active && res.ok) {
-        setAlertDigest(res.data);
-      }
-    });
+    Promise.all([invokeIpc('stock:alertDigest'), invokeIpc('lan:getStatus')]).then(
+      ([res, lanRes]) => {
+        if (!active) return;
+        if (res.ok) setAlertDigest(res.data);
+        if (lanRes.ok) setLanStatus(lanRes.data);
+      },
+    );
     return () => {
       active = false;
     };
   }, [activeKey]);
 
+  const effectiveMenus = useMemo(() => {
+    if (lanStatus?.mode === 'client' && !lanStatus.hostAllowClientAdmin) {
+      // 未被主机授权后台管理的副机：仅开放本机系统硬件/局域网设置与当班单据核对
+      return visibleMenus.filter((m) => m.key === 'settings' || m.key === 'orders_shifts');
+    }
+    return visibleMenus;
+  }, [visibleMenus, lanStatus]);
+
   const currentMenu = useMemo(
-    () => visibleMenus.find((m) => m.key === activeKey) ?? visibleMenus[0] ?? null,
-    [visibleMenus, activeKey],
+    () => effectiveMenus.find((m) => m.key === activeKey) ?? effectiveMenus[0] ?? null,
+    [effectiveMenus, activeKey],
   );
 
   if (!session) return null;
 
   const canEnterPos = hasPermission(session.permissions, 'pos.access', session.isOwner);
 
-  const menuItems: MenuProps['items'] = visibleMenus.map((m) => ({
+  const menuItems: MenuProps['items'] = effectiveMenus.map((m) => ({
     key: m.key,
     icon: m.icon,
     label: m.label,
@@ -336,6 +349,14 @@ export const AdminLayoutPage: React.FC = () => {
         </Header>
 
         <Content style={{ padding: 14, overflowY: 'auto', background: '#f3f4f6' }}>
+          {lanStatus?.mode === 'client' && !lanStatus.hostAllowClientAdmin && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="当前收银机处于【局域网副机模式】：全店商品、库存、会员与促销主数据统一在收银主机维护（也可在主机「局域网多机协同」中开启“允许副机管理后台”）。"
+            />
+          )}
           {renderContent()}
         </Content>
       </Layout>
