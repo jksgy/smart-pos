@@ -4,6 +4,8 @@
 
 适用于便利店、社区超市、生鲜水果店、烟酒店、服装鞋帽店、母婴及文具杂货店等各类零售业态。
 
+> **即刻体验（Windows 64 位）**：可直接前往 [GitHub Releases](https://github.com/jksgy/smart-pos/releases) 下载最新安装包 `智慧收银-Setup-1.1.0.exe`，无需配置开发环境、无需联网即可离线安装运行。
+
 ---
 
 ## 一、核心架构与业务亮点
@@ -49,7 +51,7 @@ npm run test:coverage
 # 5. 运行 30,000 SKU + 1,000,000 订单明细大数据造数与 7 大性能指标基准压测
 npm run bench:1m
 
-# 6. 编译生产代码并构建 Windows NSIS 安装程序（输出至 release/智慧收银-Setup-1.0.0.exe）
+# 6. 编译生产代码并构建 Windows NSIS 安装程序（输出至 release/智慧收银-Setup-1.1.0.exe）
 npm run pack:win
 ```
 

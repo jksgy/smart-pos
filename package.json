@@ -1,11 +1,16 @@
 {
   "name": "smart-pos-local",
   "version": "1.1.0",
-  "description": "智慧收银 - 零售店本地单机版收银系统",
+  "description": "智慧收银 - 零售店本地离线 & 局域网一主多副桌面 POS 收银与进销存系统",
   "main": "./out/main/index.js",
-  "author": "SmartPOS Team",
-  "license": "PRIVATE",
+  "author": "jksgy",
+  "license": "MIT",
   "private": true,
+  "homepage": "https://github.com/jksgy/smart-pos#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jksgy/smart-pos.git"
+  },
   "scripts": {
     "predev": "node scripts/ensure-electron.mjs",
     "dev": "electron-vite dev --watch",

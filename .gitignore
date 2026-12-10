@@ -7,18 +7,22 @@ dist/
 release/
 build-temp/
 *.tsbuildinfo
-作业/
 
-# 运行时数据库与日志（测试或开发临时产生）
+# 运行时数据库、加密备份与日志（测试或开发临时产生）
+.tmp-userdata/
 *.db
 *.db-shm
 *.db-wal
+*.db.gz
+*.db.enc
+*.db.gz.enc
+*.bak
 logs/
 coverage/
 test-results/
 playwright-report/
 
-# 编辑器与系统文件
+# 编辑器、环境变量与系统文件
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
@@ -26,4 +30,5 @@ playwright-report/
 .DS_Store
 Thumbs.db
 *.log
-.env.local
+.env
+.env.*
