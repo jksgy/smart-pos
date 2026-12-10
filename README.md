@@ -29,7 +29,34 @@
 
 ---
 
-## 二、环境要求与常用命令
+## 二、界面预览与功能演示
+
+| 收银前台极速工作台 | 首次运行初始化向导 |
+| :---: | :---: |
+| ![收银前台极速工作台](docs/screenshots/02-pos-workspace.png) | ![首次运行初始化向导](docs/screenshots/01-setup-wizard.png) |
+
+| 商品档案与多规格管理 | 促销引擎与优惠券管理 |
+| :---: | :---: |
+| ![商品档案管理](docs/screenshots/03-admin-products.png) | ![促销与优惠券管理](docs/screenshots/04-admin-promotions.png) |
+
+| 会员积分与储值分账 | 营业概况数据驾驶舱 |
+| :---: | :---: |
+| ![会员积分与储值](docs/screenshots/05-admin-members.png) | ![营业概况仪表盘](docs/screenshots/06-admin-dashboard.png) |
+
+| 局域网一主多副协同设置 | 外设与硬件配置（客显 / 电子秤 / 标签机） |
+| :---: | :---: |
+| ![局域网一主多副协同](docs/screenshots/08-admin-lan-multipos.png) | ![外设与硬件配置](docs/screenshots/09-admin-peripherals.png) |
+
+<details>
+<summary>点击展开：综合统计报表中心（13 张报表 & 5 重交叉核对）</summary>
+
+![综合统计报表中心](docs/screenshots/07-admin-reports.png)
+
+</details>
+
+---
+
+## 三、环境要求与常用命令
 
 - **运行操作系统**：Windows 10 / Windows 11（64 位）
 - **开发构建环境**：Node.js `>= 22`（验证环境 `v24.15.0`）、npm `>= 10`
@@ -57,7 +84,7 @@ npm run pack:win
 
 ---
 
-## 三、完整交付文档索引（`docs/`）
+## 四、完整交付文档索引（`docs/`）
 
 1. [01-系统架构说明文档.md](docs/01-系统架构说明文档.md) — 分层架构 Mermaid 图、纯整数精度体系、RBAC 单次授权与原子结账事务设计
 2. [02-数据库设计文档.md](docs/02-数据库设计文档.md) — 核心业务域 Mermaid ER 图、全库 62 张数据表结构说明、12 张防删触发器与覆盖索引
@@ -69,7 +96,7 @@ npm run pack:win
 
 ---
 
-## 四、开发阶段完成记录
+## 五、开发阶段完成记录
 
 - [x] **第 1 阶段**：项目脚手架、SQLite 62 张表结构与自动迁移、防删触发器、首次运行向导、登录/锁屏、RBAC 角色权限与店长单次授权、基础设置、操作审计日志
 - [x] **第 2 阶段**：商品管理（含导入导出、一品多码、多规格、组合/拆零、店内码、价签打印、内存高速索引）、3 级分类、供应商
